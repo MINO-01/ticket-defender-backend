@@ -84,6 +84,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/admin/fan-reports",
                                 "/api/v1/admin/fan-reports/*").authenticated()
                         .requestMatchers("/api/v1/admin/ledger-imports", "/api/v1/admin/ledger-imports/**").authenticated()
+                        .requestMatchers("/api/v1/admin/multi-event-investigations",
+                                "/api/v1/admin/multi-event-investigations/**").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/cases",
                                 "/api/v1/cases/*/transitions",
                                 "/api/v1/cases/*/evidence-snapshots",
@@ -98,6 +100,7 @@ public class SecurityConfig {
                                  "/api/v1/admin/fan-reports/*/performance-link/withdrawals",
                                  "/api/v1/admin/events/*/verified-performances",
                                  "/api/v1/admin/events/*/verified-performances/*/withdrawals",
+                                 "/api/v1/admin/events/*/exp3-resource-retention-policies",
                                  "/api/v1/admin/events/*/purchase-limit-policies",
                                  "/api/v1/admin/events/*/purchase-limit-policies/*/withdrawals",
                                  "/api/v1/admin/events/*/reservation-imports",
@@ -122,6 +125,7 @@ public class SecurityConfig {
                                 "/api/v1/admin/fan-reports/*/evidence/*/listing-analyses/*/candidate-matches",
                                 "/api/v1/admin/fan-reports/*/performance-link",
                                 "/api/v1/admin/events/*/verified-performances", "/api/v1/admin/events/*/purchase-limit-policies",
+                                "/api/v1/admin/events/*/exp3-resource-retention-policies",
                                 "/api/v1/admin/events/*/track1-quantity/ledger-imports",
                                 "/api/v1/admin/events/*/track1-quantity/analysis-runs",
                                 "/api/v1/admin/events/*/track1-quantity/analysis-runs/*",

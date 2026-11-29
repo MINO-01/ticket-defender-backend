@@ -41,6 +41,8 @@ class BulkLedgerImportMigrationMySqlTest {
             ScriptUtils.executeSqlScript(connection, new FileSystemResource("docs/database/bulk-ledger-import-v3-raw-signal-migration.sql"));
             // 코드 기반 범위 등록과 v3 원장 선택 열은 기존 bulk-ledger 스키마 다음에 추가합니다.
             ScriptUtils.executeSqlScript(connection, new FileSystemResource("docs/database/supplier-code-and-v3-fields-migration.sql"));
+            // FULL_SNAPSHOT checkpoint는 supplier scope에도 sourceSequenceEnd만 저장합니다.
+            ScriptUtils.executeSqlScript(connection, new FileSystemResource("docs/database/bulk-ledger-import-bl07-snapshot-checkpoint-migration.sql"));
         }
         assertAsciiBinaryUuidColumn(jdbc, "td_bulk_import_jobs", "tenant_id");
         assertAsciiBinaryUuidColumn(jdbc, "td_bulk_import_jobs", "created_by_membership_id");
@@ -58,6 +60,14 @@ class BulkLedgerImportMigrationMySqlTest {
         jdbc.update("insert into verified_performances(id,tenant_id,event_id,performance_ref,status,verification_basis,source_version,verified_by_membership_id,revision,verified_at,row_version) values(?,?,?,?,'ACTIVE','basis','v1',?,1,utc_timestamp(6),0)", performance, tenant, event, "p-" + performance, member);
         String job = job(jdbc, tenant, member, "SYNTHETIC", "batch-1", "FULL_SNAPSHOT", 1);
         scope(jdbc, job, tenant, event, performance, "2026-11-01 00:00:00", null, null, 1);
+        String supplierScope = "insert into td_bulk_import_supplier_scopes(id,job_id,tenant_id,source_event_code,source_performance_code,event_title,performance_starts_at,per_account_limit,scope_as_of,declared_row_count,cursor_end,source_sequence_end) values(?,?,?,?,?,?,?,3,?,1,?,1)";
+        jdbc.update(supplierScope, UUID.randomUUID().toString(), job, tenant, "supplier-event-" + UUID.randomUUID(),
+                "supplier-performance-" + UUID.randomUUID(), "synthetic snapshot", java.sql.Timestamp.valueOf("2026-12-01 00:00:00"),
+                java.sql.Timestamp.valueOf("2026-11-01 00:00:00"), "snapshot-cursor-1");
+        assertThatThrownBy(() -> jdbc.update("insert into td_bulk_import_supplier_scopes(id,job_id,tenant_id,source_event_code,source_performance_code,event_title,performance_starts_at,per_account_limit,scope_as_of,declared_row_count,cursor_end,source_sequence_start,source_sequence_end) values(?,?,?,?,?,?,?,3,?,1,?,0,1)",
+                UUID.randomUUID().toString(), job, tenant, "invalid-event-" + UUID.randomUUID(), "invalid-performance-" + UUID.randomUUID(),
+                "synthetic snapshot", java.sql.Timestamp.valueOf("2026-12-01 00:00:00"), java.sql.Timestamp.valueOf("2026-11-01 00:00:00"),
+                "snapshot-cursor-invalid")).isInstanceOf(DataAccessException.class);
         assertThatThrownBy(() -> job(jdbc, tenant, member, "SYNTHETIC", "batch-1", "FULL_SNAPSHOT", 1)).isInstanceOf(DataAccessException.class);
         assertThatThrownBy(() -> scope(jdbc, job, tenant, event, performance, "2026-11-01 00:00:00", null, null, 1)).isInstanceOf(DataAccessException.class);
         assertThatThrownBy(() -> scope(jdbc, job, UUID.randomUUID().toString(), event, performance, "2026-11-01 00:00:00", null, null, 1)).isInstanceOf(DataAccessException.class);

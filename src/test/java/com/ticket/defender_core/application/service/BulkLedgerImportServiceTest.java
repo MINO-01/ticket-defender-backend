@@ -2,13 +2,33 @@ package com.ticket.defender_core.application.service;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** BL-01: scope 순서는 계약 의미가 아니므로 요청 digest가 순서 변화에 안정적이어야 한다. */
 class BulkLedgerImportServiceTest {
+
+    @Test
+    void v3FullSnapshotRequiresOnlyANonnegativeEndCheckpoint() {
+        var asOf = LocalDateTime.parse("2026-11-29T00:00:00");
+        assertThatCode(() -> BulkLedgerImportService.validateScopeWindow("v3",
+                com.ticket.defender_core.domain.BulkLedgerImportJob.Mode.FULL_SNAPSHOT, 4, asOf, null,
+                "synthetic-end", null, 4L)).doesNotThrowAnyException();
+        assertThatThrownBy(() -> BulkLedgerImportService.validateScopeWindow("v3",
+                com.ticket.defender_core.domain.BulkLedgerImportJob.Mode.FULL_SNAPSHOT, 4, asOf, null,
+                "synthetic-end", null, null)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> BulkLedgerImportService.validateScopeWindow("v3",
+                com.ticket.defender_core.domain.BulkLedgerImportJob.Mode.FULL_SNAPSHOT, 4, asOf, null,
+                "synthetic-end", 0L, 4L)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> BulkLedgerImportService.validateScopeWindow("v3",
+                com.ticket.defender_core.domain.BulkLedgerImportJob.Mode.FULL_SNAPSHOT, 4, asOf, null,
+                "synthetic-end", null, -1L)).isInstanceOf(RuntimeException.class);
+    }
 
     @Test
     void v1DigestRemainsByteForByteCompatibleWithThePreV2CanonicalForm() {

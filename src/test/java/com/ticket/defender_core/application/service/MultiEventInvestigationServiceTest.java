@@ -28,7 +28,8 @@ import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -108,6 +109,27 @@ class MultiEventInvestigationServiceTest {
                 .doesNotContain("r.purchased_at>=?", "r.purchased_at<?");
     }
 
+    @Test
+    void databaseDateTimeValuesAreInterpretedAsUtcWithoutHostTimezoneConversion() throws Exception {
+        ResultSet row = mock(ResultSet.class);
+        LocalDateTime databaseValue = LocalDateTime.parse("2026-11-29T03:31:00");
+        when(row.getObject(1, LocalDateTime.class)).thenReturn(databaseValue);
+        when(row.getObject(2, LocalDateTime.class)).thenReturn(null);
+
+        assertThat(MultiEventInvestigationService.time(row, 1))
+                .isEqualTo(databaseValue.atOffset(ZoneOffset.UTC));
+        assertThat(MultiEventInvestigationService.nullableTime(row, 2)).isNull();
+        verify(row, never()).getTimestamp(anyInt());
+    }
+
+    @Test
+    void missingExp3PolicyHandlingIsRepresentedAsUnknown() {
+        assertThat(MultiEventInvestigationService.normalizeCancellationHandling(null)).isEqualTo("UNKNOWN");
+        assertThat(MultiEventInvestigationService.normalizeDuplicateHandling(null)).isEqualTo("UNKNOWN");
+        assertThat(MultiEventInvestigationService.normalizeCancellationHandling("GROSS")).isEqualTo("GROSS");
+        assertThat(MultiEventInvestigationService.normalizeDuplicateHandling("DEDUPLICATED")).isEqualTo("DEDUPLICATED");
+    }
+
     private List<String> writeArtifactRows(boolean cancellationTransferEnabled) throws Exception {
         service = new MultiEventInvestigationService(jdbc, tx, access, data, true, "supplier-a", cancellationTransferEnabled);
         var scope = new MultiEventInvestigationService.Scope(EVENT_A,
@@ -166,7 +188,7 @@ class MultiEventInvestigationServiceTest {
         ResultSet row = mock(ResultSet.class);
         when(row.getString(1)).thenReturn("a".repeat(64));
         when(row.getString(2)).thenReturn("b".repeat(64));
-        when(row.getTimestamp(3)).thenReturn(Timestamp.valueOf("2026-11-25 10:00:00"));
+        when(row.getObject(3, LocalDateTime.class)).thenReturn(LocalDateTime.parse("2026-11-25T10:00:00"));
         when(row.getString(4)).thenReturn("key-v1");
         when(row.getString(5)).thenReturn("source-v1");
         when(row.getString(6)).thenReturn("c".repeat(64));
@@ -185,7 +207,7 @@ class MultiEventInvestigationServiceTest {
         when(row.getString(5)).thenReturn("BALCONY");
         when(row.getString(6)).thenReturn("R1");
         when(row.getString(7)).thenReturn("12");
-        when(row.getTimestamp(8)).thenReturn(Timestamp.valueOf("2026-11-25 11:00:00"));
+        when(row.getObject(8, LocalDateTime.class)).thenReturn(LocalDateTime.parse("2026-11-25T11:00:00"));
         return row;
     }
 

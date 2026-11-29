@@ -160,3 +160,4 @@ v3 = v2 필수 열 전부 + 아래 선택 열. 열이 없거나 값이 비면 �
 8. `multi-event-exp3-quantity-evidence-migration.sql` (Backend PR 5의 exp3 수량 및 재예매 sidecar)
 9. `bulk-ledger-exp3-resource-retention-migration.sql` (승인된 exp3 자원 보유기간 정책)
 10. `multi-event-exp3-score-version-migration.sql` (Backend PR 5, 8번 이후 적용. exp2 점수/projection 제약은 보존)
+11. `bulk-ledger-import-bl07-snapshot-checkpoint-migration.sql` (Backend PR 5 보완, v2/v3 FULL_SNAPSHOT의 `cursorEnd`와 `sourceSequenceEnd` 저장 규칙을 supplier scope 제약에 반영)

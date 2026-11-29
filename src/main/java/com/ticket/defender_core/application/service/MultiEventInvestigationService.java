@@ -150,8 +150,15 @@ public class MultiEventInvestigationService {
                 if(claim.artifactId()==null){stage="PREPARE_ARTIFACT";prepareArtifact(claim);}
                 else {stage="REGISTER_DATA_JOB";registerArtifact(claim);}
             } else {stage="POLL_DATA_JOB";pollAndCollect(claim);}
-        } catch(FastApiResponseContractException e){finish(claim,"BLOCKED","DATA_CONTRACT_INVALID");}
-        catch(BulkLedgerUploadStorage.InvalidObject|BulkLedgerUploadStorage.ObjectChanged e){finish(claim,"BLOCKED","MULTI_EVENT_ARTIFACT_INVALID");}
+        } catch(FastApiResponseContractException e){
+            // 계약 위반 메시지는 코드에 고정된 문장이며 Data 응답 값이나 HMAC을 포함하지 않습니다.
+            log.warn("Multi-event Data contract rejected runId={} stage={} reason={}",claim.id(),stage,e.getMessage());
+            finish(claim,"BLOCKED","DATA_CONTRACT_INVALID");
+        }
+        catch(BulkLedgerUploadStorage.InvalidObject|BulkLedgerUploadStorage.ObjectChanged e){
+            log.warn("Multi-event artifact rejected runId={} stage={} exceptionType={}",claim.id(),stage,e.getClass().getSimpleName());
+            finish(claim,"BLOCKED","MULTI_EVENT_ARTIFACT_INVALID");
+        }
         catch(BulkLedgerUploadStorage.Unavailable|org.springframework.web.client.ResourceAccessException|org.springframework.web.client.HttpServerErrorException e){finish(claim,"RETRYABLE","DATA_UNAVAILABLE");}
         catch(HttpClientErrorException e){if(isDataQueueFull(e))markQueueFullPending(claim);else finish(claim,"BLOCKED","DATA_CONTRACT_INVALID");}
         catch(Blocked e){finish(claim,"BLOCKED",e.code);}
@@ -1489,14 +1496,31 @@ public class MultiEventInvestigationService {
             boolean allowVerifiedRebookingParticipants) {
         String scopesJson=write(sourceScopes.stream().map(scope->Map.of("performanceId",scope.performanceId().toString(),"ledgerVersionId",scope.ledgerVersionId().toString())).toList());
         String accountsJson=write(accounts);
+        String sql=accountsExistSql(allowVerifiedRebookingParticipants);
+        List<Object> args=new ArrayList<>(List.of(scopesJson,accountsJson,
+                java.sql.Timestamp.from(input.analysisStartAt().toInstant()),java.sql.Timestamp.from(input.analysisEndAt().toInstant())));
+        if(allowVerifiedRebookingParticipants){
+            args.add(java.sql.Timestamp.from(input.analysisStartAt().toInstant()));
+            args.add(java.sql.Timestamp.from(input.analysisEndAt().toInstant()));
+            args.add(input.keyVersion());
+        }
+        Integer found=jdbc.queryForObject(sql,Integer.class,args.toArray());
+        if(found==null||found!=accounts.size())throw new FastApiResponseContractException("Data candidate member is not present in its fixed ledger source");
+    }
+
+    /**
+     * 후보 구성원이 고정 원장 출처에 있는지 세는 SQL입니다. MySQL은 json_table마다 별칭을 요구합니다.
+     * MySQL 8.0 semi-join weedout이 json_table 행을 티켓 수만큼 중복 집계할 수 있어 계정 단위 distinct로 셉니다.
+     */
+    public static String accountsExistSql(boolean allowVerifiedRebookingParticipants) {
         String membershipCondition=allowVerifiedRebookingParticipants
                 ?"((r.ticket_status='ACTIVE' and r.purchased_at>=? and r.purchased_at<?) or "
                     +"(r.ticket_status in ('CANCELLED','REFUNDED') and r.cancelled_at>=? and r.cancelled_at<? and r.hmac_key_version=?))"
                 :"(r.ticket_status='ACTIVE' and r.purchased_at>=? and r.purchased_at<?)";
-        String sql="""
+        return """
             with recursive selected_scopes as (
               select performance_id,ledger_version_id from json_table(?, '$[*]' columns(
-                performance_id char(36) path '$.performanceId',ledger_version_id char(36) path '$.ledgerVersionId'))
+                performance_id char(36) path '$.performanceId',ledger_version_id char(36) path '$.ledgerVersionId')) scope_rows
             ), lineage as (
               select s.performance_id,v.id,v.base_version_id,v.generation_no,v.revision_no
               from selected_scopes s join td_bulk_ledger_versions v on v.id=s.ledger_version_id and v.status='PUBLISHED'
@@ -1510,19 +1534,10 @@ public class MultiEventInvestigationService {
                      row_number() over(partition by l.performance_id,tv.ticket_reference_hmac order by l.revision_no desc) rn
               from td_bulk_ledger_ticket_versions tv join lineage l on l.id=tv.version_id
             )
-            select count(*) from json_table(?, '$[*]' columns(account_reference_hmac char(64) path '$')) expected
+            select count(distinct expected.account_reference_hmac) from json_table(?, '$[*]' columns(account_reference_hmac char(64) path '$')) expected
             where exists(select 1 from ranked r where r.account_reference_hmac=expected.account_reference_hmac and r.rn=1
               and %s)
             """.formatted(membershipCondition);
-        List<Object> args=new ArrayList<>(List.of(scopesJson,accountsJson,
-                java.sql.Timestamp.from(input.analysisStartAt().toInstant()),java.sql.Timestamp.from(input.analysisEndAt().toInstant())));
-        if(allowVerifiedRebookingParticipants){
-            args.add(java.sql.Timestamp.from(input.analysisStartAt().toInstant()));
-            args.add(java.sql.Timestamp.from(input.analysisEndAt().toInstant()));
-            args.add(input.keyVersion());
-        }
-        Integer found=jdbc.queryForObject(sql,Integer.class,args.toArray());
-        if(found==null||found!=accounts.size())throw new FastApiResponseContractException("Data candidate member is not present in its fixed ledger source");
     }
 
     private RelationshipImportSummary collectRelationships(Claim claim,MultiEventAnalysisDto.CandidateSummary candidate,

@@ -509,9 +509,8 @@ public class BulkLedgerImportService {
             if (mode == BulkLedgerImportJob.Mode.FULL_SNAPSHOT && (asOf == null || start != null || end != null || sequenceStart != null || sequenceEnd != null)) throw CandidatePipelineSupport.invalid();
             if (mode == BulkLedgerImportJob.Mode.CHANGE_FEED && (asOf != null || start == null || end == null || sequenceStart != null || sequenceEnd != null)) throw CandidatePipelineSupport.invalid();
         } else if (mode == BulkLedgerImportJob.Mode.FULL_SNAPSHOT) {
-            boolean partialSequenceRange = (sequenceStart == null) != (sequenceEnd == null);
-            boolean invalidSequenceRange = sequenceStart != null && (sequenceStart < 0 || sequenceEnd < sequenceStart);
-            if (asOf == null || start != null || end == null || partialSequenceRange || invalidSequenceRange)
+            boolean invalidCheckpoint = sequenceStart != null || sequenceEnd == null || sequenceEnd < 0;
+            if (asOf == null || start != null || end == null || invalidCheckpoint)
                 throw CandidatePipelineSupport.invalid();
         } else if (asOf != null || start == null || end == null || sequenceStart == null || sequenceEnd == null
                 || sequenceStart < 0 || sequenceEnd < sequenceStart || rows == 0

@@ -14,17 +14,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class BulkLedgerImportServiceTest {
 
     @Test
-    void v3FullSnapshotAcceptsAnAbsentSequenceRangeButRejectsPartialRanges() {
+    void v3FullSnapshotRequiresOnlyANonnegativeEndCheckpoint() {
         var asOf = LocalDateTime.parse("2026-11-29T00:00:00");
         assertThatCode(() -> BulkLedgerImportService.validateScopeWindow("v3",
                 com.ticket.defender_core.domain.BulkLedgerImportJob.Mode.FULL_SNAPSHOT, 4, asOf, null,
-                "synthetic-end", null, null)).doesNotThrowAnyException();
-        assertThatCode(() -> BulkLedgerImportService.validateScopeWindow("v3",
-                com.ticket.defender_core.domain.BulkLedgerImportJob.Mode.FULL_SNAPSHOT, 4, asOf, null,
-                "synthetic-end", 0L, 3L)).doesNotThrowAnyException();
+                "synthetic-end", null, 4L)).doesNotThrowAnyException();
         assertThatThrownBy(() -> BulkLedgerImportService.validateScopeWindow("v3",
                 com.ticket.defender_core.domain.BulkLedgerImportJob.Mode.FULL_SNAPSHOT, 4, asOf, null,
-                "synthetic-end", null, 3L)).isInstanceOf(RuntimeException.class);
+                "synthetic-end", null, null)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> BulkLedgerImportService.validateScopeWindow("v3",
+                com.ticket.defender_core.domain.BulkLedgerImportJob.Mode.FULL_SNAPSHOT, 4, asOf, null,
+                "synthetic-end", 0L, 4L)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> BulkLedgerImportService.validateScopeWindow("v3",
+                com.ticket.defender_core.domain.BulkLedgerImportJob.Mode.FULL_SNAPSHOT, 4, asOf, null,
+                "synthetic-end", null, -1L)).isInstanceOf(RuntimeException.class);
     }
 
     @Test

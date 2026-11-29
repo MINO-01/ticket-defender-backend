@@ -30,7 +30,7 @@ public class InvestigationTargetController {
             @PathVariable UUID runId, @PathVariable String candidateId,
             @RequestHeader("X-Investigation-Reason") String reason, @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int pageSize) {
-        return noStore(targets.multiEventTargets(eventId, runId, candidateId, page, pageSize, reason));
+        return noStore(targets.multiEventTargets(eventId, runId, candidateId, page, pageSize, headerReason(reason)));
     }
 
     @PostMapping("/multi-event/{runId}/candidates/{candidateId}/targets/reveal")
@@ -51,7 +51,7 @@ public class InvestigationTargetController {
             @PathVariable UUID performanceId, @PathVariable UUID jobId, @PathVariable String clusterId,
             @RequestHeader("X-Investigation-Reason") String reason, @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int pageSize) {
-        return noStore(targets.bulkClusterTargets(eventId, performanceId, jobId, clusterId, page, pageSize, reason));
+        return noStore(targets.bulkClusterTargets(eventId, performanceId, jobId, clusterId, page, pageSize, headerReason(reason)));
     }
 
     @PostMapping("/ledger-track1/performances/{performanceId}/bulk-analysis-jobs/{jobId}/clusters/{clusterId}/targets/reveal")
@@ -86,4 +86,17 @@ public class InvestigationTargetController {
     }
 
     public record ReasonRequest(String reason) { }
+
+    /**
+     * 브라우저 fetch는 ISO-8859-1 밖의 문자를 헤더에 넣을 수 없어 화면은 사유를 UTF-8 percent-encoding으로 보냅니다.
+     * 이 헤더만 UTF-8로 복원하며 길이와 제어문자 검증은 서비스가 그대로 수행합니다.
+     */
+    static String headerReason(String raw) {
+        if (raw == null) return null;
+        try {
+            return java.net.URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
+    }
 }

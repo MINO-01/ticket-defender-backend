@@ -75,6 +75,16 @@ public class SecurityConfig {
                 .authorizeHttpRequests(requests -> requests
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/audits/*/report").authenticated()
+                        // PR 7 조사 대상 경로입니다. 역할, 공연 멤버십, 사유, 감사 기록은 InvestigationTargetService가 확인합니다.
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/v1/admin/events/*/multi-event/*/candidates/*/targets",
+                                "/api/v1/admin/events/*/ledger-track1/performances/*/bulk-analysis-jobs/*/clusters/*/targets",
+                                "/api/v1/admin/events/*/investigation-reference-audits").authenticated()
+                        .requestMatchers(HttpMethod.POST,
+                                "/api/v1/admin/events/*/multi-event/*/candidates/*/targets/reveal",
+                                "/api/v1/admin/events/*/multi-event/*/candidates/*/targets/export",
+                                "/api/v1/admin/events/*/ledger-track1/performances/*/bulk-analysis-jobs/*/clusters/*/targets/reveal",
+                                "/api/v1/admin/events/*/ledger-track1/performances/*/bulk-analysis-jobs/*/clusters/*/targets/export").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/v1/admin/track1/clusters",
                                 "/api/v1/admin/track1/clusters/detail", "/api/v1/admin/events/*/ledger-track1/performances/*/analysis-runs",
                                 "/api/v1/admin/events/*/ledger-track1/performances/*/analysis-runs/*").authenticated()

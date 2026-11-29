@@ -66,6 +66,7 @@
 7. `multi-event-candidate-family-reasons-migration.sql` (후보 가족 및 구성원 근거, 추가형)
 8. `multi-event-exp3-quantity-evidence-migration.sql` (exp3 수량 및 재예매 sidecar)
 9. `multi-event-exp3-score-version-migration.sql` (exp2 제약을 유지하면서 exp3 score/projection 조합 허용, 8번 이후 적용)
+10. `multi-event-exp3-e1-candidate-migration.sql` (9번 이후 적용. REBOOK_CHAIN 근거가 있는 exp3 E1 후보만 단일 회차와 관계 행 0건 허용)
 
 대량 원장 쪽 v3 스테이징 migration을 포함한 전체 순서는 `docs/operations/bulk-ledger-v3-raw-intake.md`를 따른다.
 

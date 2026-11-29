@@ -161,3 +161,4 @@ v3 = v2 필수 열 전부 + 아래 선택 열. 열이 없거나 값이 비면 �
 9. `bulk-ledger-exp3-resource-retention-migration.sql` (승인된 exp3 자원 보유기간 정책)
 10. `multi-event-exp3-score-version-migration.sql` (Backend PR 5, 8번 이후 적용. exp2 점수/projection 제약은 보존)
 11. `bulk-ledger-import-bl07-snapshot-checkpoint-migration.sql` (Backend PR 5 보완, v2/v3 FULL_SNAPSHOT의 `cursorEnd`와 `sourceSequenceEnd` 저장 규칙을 supplier scope 제약에 반영)
+12. `multi-event-exp3-e1-candidate-migration.sql` (10번 이후 적용. REBOOK_CHAIN 근거가 있는 exp3 E1 후보만 단일 회차와 관계 행 0건을 허용하고 그 외 후보 제약은 보존)

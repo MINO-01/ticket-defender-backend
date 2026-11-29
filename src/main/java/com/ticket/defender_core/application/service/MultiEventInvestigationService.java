@@ -150,8 +150,15 @@ public class MultiEventInvestigationService {
                 if(claim.artifactId()==null){stage="PREPARE_ARTIFACT";prepareArtifact(claim);}
                 else {stage="REGISTER_DATA_JOB";registerArtifact(claim);}
             } else {stage="POLL_DATA_JOB";pollAndCollect(claim);}
-        } catch(FastApiResponseContractException e){finish(claim,"BLOCKED","DATA_CONTRACT_INVALID");}
-        catch(BulkLedgerUploadStorage.InvalidObject|BulkLedgerUploadStorage.ObjectChanged e){finish(claim,"BLOCKED","MULTI_EVENT_ARTIFACT_INVALID");}
+        } catch(FastApiResponseContractException e){
+            // 계약 위반 메시지는 코드에 고정된 문장이며 Data 응답 값이나 HMAC을 포함하지 않습니다.
+            log.warn("Multi-event Data contract rejected runId={} stage={} reason={}",claim.id(),stage,e.getMessage());
+            finish(claim,"BLOCKED","DATA_CONTRACT_INVALID");
+        }
+        catch(BulkLedgerUploadStorage.InvalidObject|BulkLedgerUploadStorage.ObjectChanged e){
+            log.warn("Multi-event artifact rejected runId={} stage={} exceptionType={}",claim.id(),stage,e.getClass().getSimpleName());
+            finish(claim,"BLOCKED","MULTI_EVENT_ARTIFACT_INVALID");
+        }
         catch(BulkLedgerUploadStorage.Unavailable|org.springframework.web.client.ResourceAccessException|org.springframework.web.client.HttpServerErrorException e){finish(claim,"RETRYABLE","DATA_UNAVAILABLE");}
         catch(HttpClientErrorException e){if(isDataQueueFull(e))markQueueFullPending(claim);else finish(claim,"BLOCKED","DATA_CONTRACT_INVALID");}
         catch(Blocked e){finish(claim,"BLOCKED",e.code);}
@@ -1489,14 +1496,31 @@ public class MultiEventInvestigationService {
             boolean allowVerifiedRebookingParticipants) {
         String scopesJson=write(sourceScopes.stream().map(scope->Map.of("performanceId",scope.performanceId().toString(),"ledgerVersionId",scope.ledgerVersionId().toString())).toList());
         String accountsJson=write(accounts);
+        String sql=accountsExistSql(allowVerifiedRebookingParticipants);
+        List<Object> args=new ArrayList<>(List.of(scopesJson,accountsJson,
+                java.sql.Timestamp.from(input.analysisStartAt().toInstant()),java.sql.Timestamp.from(input.analysisEndAt().toInstant())));
+        if(allowVerifiedRebookingParticipants){
+            args.add(java.sql.Timestamp.from(input.analysisStartAt().toInstant()));
+            args.add(java.sql.Timestamp.from(input.analysisEndAt().toInstant()));
+            args.add(input.keyVersion());
+        }
+        Integer found=jdbc.queryForObject(sql,Integer.class,args.toArray());
+        if(found==null||found!=accounts.size())throw new FastApiResponseContractException("Data candidate member is not present in its fixed ledger source");
+    }
+
+    /**
+     * 후보 구성원이 고정 원장 출처에 있는지 세는 SQL입니다. MySQL은 json_table마다 별칭을 요구합니다.
+     * MySQL 8.0 semi-join weedout이 json_table 행을 티켓 수만큼 중복 집계할 수 있어 계정 단위 distinct로 셉니다.
+     */
+    public static String accountsExistSql(boolean allowVerifiedRebookingParticipants) {
         String membershipCondition=allowVerifiedRebookingParticipants
                 ?"((r.ticket_status='ACTIVE' and r.purchased_at>=? and r.purchased_at<?) or "
                     +"(r.ticket_status in ('CANCELLED','REFUNDED') and r.cancelled_at>=? and r.cancelled_at<? and r.hmac_key_version=?))"
                 :"(r.ticket_status='ACTIVE' and r.purchased_at>=? and r.purchased_at<?)";
-        String sql="""
+        return """
             with recursive selected_scopes as (
               select performance_id,ledger_version_id from json_table(?, '$[*]' columns(
-                performance_id char(36) path '$.performanceId',ledger_version_id char(36) path '$.ledgerVersionId'))
+                performance_id char(36) path '$.performanceId',ledger_version_id char(36) path '$.ledgerVersionId')) scope_rows
             ), lineage as (
               select s.performance_id,v.id,v.base_version_id,v.generation_no,v.revision_no
               from selected_scopes s join td_bulk_ledger_versions v on v.id=s.ledger_version_id and v.status='PUBLISHED'
@@ -1510,19 +1534,10 @@ public class MultiEventInvestigationService {
                      row_number() over(partition by l.performance_id,tv.ticket_reference_hmac order by l.revision_no desc) rn
               from td_bulk_ledger_ticket_versions tv join lineage l on l.id=tv.version_id
             )
-            select count(*) from json_table(?, '$[*]' columns(account_reference_hmac char(64) path '$')) expected
+            select count(distinct expected.account_reference_hmac) from json_table(?, '$[*]' columns(account_reference_hmac char(64) path '$')) expected
             where exists(select 1 from ranked r where r.account_reference_hmac=expected.account_reference_hmac and r.rn=1
               and %s)
             """.formatted(membershipCondition);
-        List<Object> args=new ArrayList<>(List.of(scopesJson,accountsJson,
-                java.sql.Timestamp.from(input.analysisStartAt().toInstant()),java.sql.Timestamp.from(input.analysisEndAt().toInstant())));
-        if(allowVerifiedRebookingParticipants){
-            args.add(java.sql.Timestamp.from(input.analysisStartAt().toInstant()));
-            args.add(java.sql.Timestamp.from(input.analysisEndAt().toInstant()));
-            args.add(input.keyVersion());
-        }
-        Integer found=jdbc.queryForObject(sql,Integer.class,args.toArray());
-        if(found==null||found!=accounts.size())throw new FastApiResponseContractException("Data candidate member is not present in its fixed ledger source");
     }
 
     private RelationshipImportSummary collectRelationships(Claim claim,MultiEventAnalysisDto.CandidateSummary candidate,
@@ -1638,40 +1653,52 @@ public class MultiEventInvestigationService {
         }
     }
 
+    /** 후보 신호 공유 확인에 쓰는 고정 원장 lineage와 최신 revision 순위입니다. */
+    private static final String SIGNAL_LINEAGE_SQL="""
+        with recursive l as (
+          select id,base_version_id,generation_no,revision_no from td_bulk_ledger_versions where id=? and status='PUBLISHED'
+          union all select p.id,p.base_version_id,p.generation_no,p.revision_no from td_bulk_ledger_versions p join l on l.base_version_id=p.id
+            where p.status='PUBLISHED' and p.generation_no=l.generation_no and p.revision_no=l.revision_no-1
+        ), ranked as (
+          select tv.ticket_reference_hmac,tv.account_reference_hmac,tv.ticket_status,tv.purchased_at,
+                 row_number() over(partition by tv.ticket_reference_hmac order by l.revision_no desc) rn
+          from td_bulk_ledger_ticket_versions tv join l on l.id=tv.version_id
+        )
+        """;
+    private static final String SIGNAL_FILTER_SQL="""
+        r.rn=1 and r.ticket_status='ACTIVE' and r.purchased_at>=? and r.purchased_at<?
+          and s.hmac_purpose='TRACK1_CONNECTION' and s.hmac_key_version=(select hmac_key_version from td_multi_event_investigation_runs where id=?)
+        """;
+
+    /**
+     * 한 IP 시간창에 후보 구성원 두 명 이상이 같은 망 유형으로 있는지 세는 SQL입니다.
+     * text block은 줄 끝 공백을 지우므로 필터 앞 공백은 \s로 보존합니다.
+     */
+    public static String ipWindowSignalSharedSql() {
+        return SIGNAL_LINEAGE_SQL+"""
+            select count(*) from (
+              select case when count(distinct coalesce(s.ip_network_type,'UNKNOWN'))=1 then max(coalesce(s.ip_network_type,'UNKNOWN')) else 'UNKNOWN' end kind,
+                     count(distinct m.account_reference_hmac) member_count
+              from ranked r
+              join td_bulk_ledger_track1_ticket_signals s on s.version_id=? and s.ticket_reference_hmac=r.ticket_reference_hmac
+              left join td_multi_event_investigation_members m on m.run_id=? and m.candidate_id=? and m.account_reference_hmac=r.account_reference_hmac
+              where s.ip_hmac is not null and\s"""+SIGNAL_FILTER_SQL+"""
+              group by s.ip_hmac,"""+IP_WINDOW_BUCKET_SQL.formatted("r.purchased_at")+"""
+            ) windows where kind=? and member_count>=2
+            """;
+    }
+
     private boolean signalSharedByMembers(Claim claim,MultiEventAnalysisDto.CandidateSummary candidate,String signal,
             MultiEventAnalysisDto.LedgerScope scope,RunInput input) {
-        String lineage="""
-            with recursive l as (
-              select id,base_version_id,generation_no,revision_no from td_bulk_ledger_versions where id=? and status='PUBLISHED'
-              union all select p.id,p.base_version_id,p.generation_no,p.revision_no from td_bulk_ledger_versions p join l on l.base_version_id=p.id
-                where p.status='PUBLISHED' and p.generation_no=l.generation_no and p.revision_no=l.revision_no-1
-            ), ranked as (
-              select tv.ticket_reference_hmac,tv.account_reference_hmac,tv.ticket_status,tv.purchased_at,
-                     row_number() over(partition by tv.ticket_reference_hmac order by l.revision_no desc) rn
-              from td_bulk_ledger_ticket_versions tv join l on l.id=tv.version_id
-            )
-            """;
-        String filter="""
-            r.rn=1 and r.ticket_status='ACTIVE' and r.purchased_at>=? and r.purchased_at<?
-              and s.hmac_purpose='TRACK1_CONNECTION' and s.hmac_key_version=(select hmac_key_version from td_multi_event_investigation_runs where id=?)
-            """;
+        String lineage=SIGNAL_LINEAGE_SQL;
+        String filter=SIGNAL_FILTER_SQL;
         Object[] args={scope.ledgerVersionId().toString(),scope.ledgerVersionId().toString(),claim.id().toString(),candidate.candidateId(),
                 java.sql.Timestamp.from(input.analysisStartAt().toInstant()),java.sql.Timestamp.from(input.analysisEndAt().toInstant()),claim.id().toString()};
         if(signal.startsWith("ip_window:")) {
             String kind=signal.substring("ip_window:".length());
             if(!IP_NETWORK_TYPES.contains(kind))return false;
             // Data와 같이 한 시간창 안에서 망 유형이 하나면 그 유형, 섞이면 UNKNOWN으로 판정합니다.
-            String sql=lineage+"""
-                select count(*) from (
-                  select case when count(distinct coalesce(s.ip_network_type,'UNKNOWN'))=1 then max(coalesce(s.ip_network_type,'UNKNOWN')) else 'UNKNOWN' end kind,
-                         count(distinct m.account_reference_hmac) member_count
-                  from ranked r
-                  join td_bulk_ledger_track1_ticket_signals s on s.version_id=? and s.ticket_reference_hmac=r.ticket_reference_hmac
-                  left join td_multi_event_investigation_members m on m.run_id=? and m.candidate_id=? and m.account_reference_hmac=r.account_reference_hmac
-                  where s.ip_hmac is not null and """+filter+"""
-                  group by s.ip_hmac,"""+IP_WINDOW_BUCKET_SQL.formatted("r.purchased_at")+"""
-                ) windows where kind=? and member_count>=2
-                """;
+            String sql=ipWindowSignalSharedSql();
             Object[] withKind=java.util.Arrays.copyOf(args,args.length+1); withKind[args.length]=kind;
             Integer count=jdbc.queryForObject(sql,Integer.class,withKind);
             return count!=null&&count>0;

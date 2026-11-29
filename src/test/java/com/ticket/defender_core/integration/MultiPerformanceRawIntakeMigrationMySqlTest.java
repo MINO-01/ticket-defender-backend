@@ -23,7 +23,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MultiPerformanceRawIntakeMigrationMySqlTest {
     private static final String[] MIGRATIONS = {
             "bulk-ledger-track1-signal-source-migration.sql",
-            "multi-event-multi-performance-migration.sql"
+            "multi-event-multi-performance-migration.sql",
+            "multi-event-exp3-e1-candidate-migration.sql"
     };
 
     /** Data의 int(purchased_at.timestamp()) // 600 으로 계산한 기대 구간입니다. */
@@ -53,7 +54,22 @@ class MultiPerformanceRawIntakeMigrationMySqlTest {
         assertThat(checkClause(jdbc, "td_multi_event_investigation_runs", "chk_mei_run_state"))
                 .contains("score-v2-exp2-multi-performance-recurrence", "score-v2-exp2-multi-event-recurrence");
         assertThat(checkClause(jdbc, "td_multi_event_investigation_candidates", "chk_mei_candidate_values"))
-                .containsPattern("distinct_event_count`?\\s*>=\\s*1");
+                .containsPattern("distinct_event_count`?\\s*>=\\s*1")
+                // E1 후보만 단일 회차를 허용하고 그 외 후보는 회차 2개와 검증 관계 1개를 유지합니다.
+                .containsPattern("distinct_performance_count`?\\s*>=\\s*2")
+                .containsPattern("verified_relationship_count`?\\s*>=\\s*1")
+                .contains("REBOOK_CHAIN");
+        // 후보 구성원 출처 확인 SQL은 mock 테스트로는 구문을 확인할 수 없어 실제 MySQL에서 두 변형을 실행합니다.
+        var start = java.sql.Timestamp.valueOf("2026-01-01 00:00:00");
+        var end = java.sql.Timestamp.valueOf("2026-01-02 00:00:00");
+        assertThat(jdbc.queryForObject(MultiEventInvestigationService.accountsExistSql(false), Integer.class,
+                "[]", "[]", start, end)).isZero();
+        assertThat(jdbc.queryForObject(MultiEventInvestigationService.accountsExistSql(true), Integer.class,
+                "[]", "[]", start, end, start, end, "synthetic-key-v1")).isZero();
+        // IP 시간창 공유 확인 SQL도 text block 연결 결과가 실제 MySQL 구문인지 실행해 확인합니다.
+        String missing = "00000000-0000-4000-8000-000000000999";
+        assertThat(jdbc.queryForObject(MultiEventInvestigationService.ipWindowSignalSharedSql(), Integer.class,
+                missing, missing, missing, "multi-" + "0".repeat(64), start, end, missing, "RESIDENTIAL")).isZero();
     }
 
     @Test

@@ -57,7 +57,7 @@ class CaseSourceVerifierMultiEventTest {
         CaseDto.MultiEventCandidate inputSource = new CaseDto.MultiEventCandidate(RUN, CANDIDATE);
         CaseSourceReference reference = CaseSourceReference.multiEventCandidate(target, "c".repeat(64), RUN,
                 CANDIDATE, NOW.minusMinutes(1), NOW);
-        when(multiEventCandidates.verify(target, List.of(inputSource), NOW)).thenReturn(List.of(reference));
+        when(multiEventCandidates.verify(target, List.of(inputSource), NOW, false)).thenReturn(List.of(reference));
         CaseDto.Create input = new CaseDto.Create(EVENT, Case.Type.GRAPH_CLUSTER, List.of(), List.of(), List.of(),
                 List.of(), List.of(inputSource), "Investigate completed multi-event candidate", null, null);
 
@@ -81,6 +81,6 @@ class CaseSourceVerifierMultiEventTest {
         assertThatThrownBy(() -> verifier.verify(fanReportTarget, input, NOW))
                 .isInstanceOf(CaseApiException.class);
         verify(multiEventCandidates, never()).verify(fanReportTarget,
-                List.of(new CaseDto.MultiEventCandidate(RUN, CANDIDATE)), NOW);
+                List.of(new CaseDto.MultiEventCandidate(RUN, CANDIDATE)), NOW, false);
     }
 }

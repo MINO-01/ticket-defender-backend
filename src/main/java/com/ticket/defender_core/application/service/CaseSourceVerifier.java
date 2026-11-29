@@ -155,7 +155,7 @@ public class CaseSourceVerifier {
             unique(keys, digest);
             result.add(CaseSourceReference.candidate(target, digest, run, now));
         }
-        result.addAll(multiEventCandidates.verify(target, multiEventInputs, now));
+        result.addAll(multiEventCandidates.verify(target, multiEventInputs, now, checkedMarkers != null));
         return result;
     }
 

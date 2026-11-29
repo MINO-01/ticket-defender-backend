@@ -297,6 +297,27 @@ class SecurityApiTest {
     }
 
     @Test
+    void investigationTargetRoutesRequireAuthenticationAndReachEventAuthorization() throws Exception {
+        String targets = "/api/v1/admin/events/" + EVENT_A + "/multi-event/" + EVENT_A + "/candidates/multi-" + "a".repeat(64) + "/targets";
+        mvc.perform(get(targets).header("X-Investigation-Reason", "synthetic"))
+                .andExpect(status().isUnauthorized());
+        // 인증 뒤에는 기본 거부(403)가 아니라 서비스의 공연 권한 확인에서 숨김(404)으로 끝나야 합니다.
+        mvc.perform(get(targets).header("X-Investigation-Reason", "synthetic")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminToken())))
+                .andExpect(status().isNotFound());
+        for (String action : new String[] {"/reveal", "/export"}) {
+            mvc.perform(post(targets + action).contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"synthetic\"}"))
+                    .andExpect(status().isUnauthorized());
+            mvc.perform(post(targets + action).contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"synthetic\"}")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(adminToken())))
+                    .andExpect(status().isNotFound());
+        }
+        mvc.perform(get("/api/v1/admin/events/" + EVENT_A + "/investigation-reference-audits")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminToken())))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
     void exp3ResourceRetentionPolicyRoutesRequireAuthenticationAndReachEventAuthorization() throws Exception {
         String policiesPath = "/api/v1/admin/events/" + EVENT_A + "/exp3-resource-retention-policies";
         mvc.perform(get(policiesPath))

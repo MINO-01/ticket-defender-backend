@@ -503,13 +503,16 @@ public class BulkLedgerImportService {
         return new Normalized(schema, system, batch, mode, format, sha, request.declaredFileBytes(), request.declaredRowCount(), request.completeSnapshot(), scopes,
                 scopeKeyType, supplier, digest);
     }
-    private static void validateScopeWindow(String schema, BulkLedgerImportJob.Mode mode, long rows, LocalDateTime asOf,
+    static void validateScopeWindow(String schema, BulkLedgerImportJob.Mode mode, long rows, LocalDateTime asOf,
             String start, String end, Long sequenceStart, Long sequenceEnd) {
         if ("v1".equals(schema)) {
             if (mode == BulkLedgerImportJob.Mode.FULL_SNAPSHOT && (asOf == null || start != null || end != null || sequenceStart != null || sequenceEnd != null)) throw CandidatePipelineSupport.invalid();
             if (mode == BulkLedgerImportJob.Mode.CHANGE_FEED && (asOf != null || start == null || end == null || sequenceStart != null || sequenceEnd != null)) throw CandidatePipelineSupport.invalid();
         } else if (mode == BulkLedgerImportJob.Mode.FULL_SNAPSHOT) {
-            if (asOf == null || start != null || end == null || sequenceStart != null || sequenceEnd == null || sequenceEnd < 0) throw CandidatePipelineSupport.invalid();
+            boolean partialSequenceRange = (sequenceStart == null) != (sequenceEnd == null);
+            boolean invalidSequenceRange = sequenceStart != null && (sequenceStart < 0 || sequenceEnd < sequenceStart);
+            if (asOf == null || start != null || end == null || partialSequenceRange || invalidSequenceRange)
+                throw CandidatePipelineSupport.invalid();
         } else if (asOf != null || start == null || end == null || sequenceStart == null || sequenceEnd == null
                 || sequenceStart < 0 || sequenceEnd < sequenceStart || rows == 0
                 || sequenceEnd - sequenceStart + 1 != rows) throw CandidatePipelineSupport.invalid();

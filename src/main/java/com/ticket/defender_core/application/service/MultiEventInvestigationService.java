@@ -14,10 +14,13 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.HttpClientErrorException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.OffsetDateTime;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.io.BufferedOutputStream;
 import java.io.InputStream;
@@ -43,6 +46,7 @@ import java.util.stream.Collectors;
 /** Spring 소유의 다공연 실행 범위와 조회 모델입니다. 원장 head는 생성 시점에 고정한다. */
 @Service
 public class MultiEventInvestigationService {
+    private static final Logger log=LoggerFactory.getLogger(MultiEventInvestigationService.class);
     static final Set<AdminRole> ROLES=Set.of(AdminRole.TENANT_ADMIN,AdminRole.ANALYST,AdminRole.REVIEWER,AdminRole.APPROVER);
     private static final int MAX_JSON_TICKETS=50_000;
     private static final int MAX_ARTIFACT_TICKETS=400_000;
@@ -137,18 +141,30 @@ public class MultiEventInvestigationService {
         if(!enabled)return;
         Claim claim=tx.execute(x->claim());
         if(claim==null)return;
+        String stage="LOAD_RUN_INPUT";
         try {
-            if(!Set.of(SCORE_VERSION,EXP3_SCORE_VERSION).contains(runInput(claim).scoreVersion())) throw new Blocked("SCORE_VERSION_RETIRED");
+            RunInput input=runInput(claim);
+            stage="VALIDATE_SCORE_VERSION";
+            if(!Set.of(SCORE_VERSION,EXP3_SCORE_VERSION).contains(input.scoreVersion())) throw new Blocked("SCORE_VERSION_RETIRED");
             if(claim.dataJobId()==null){
-                if(claim.artifactId()==null) prepareArtifact(claim);
-                else registerArtifact(claim);
-            } else pollAndCollect(claim);
+                if(claim.artifactId()==null){stage="PREPARE_ARTIFACT";prepareArtifact(claim);}
+                else {stage="REGISTER_DATA_JOB";registerArtifact(claim);}
+            } else {stage="POLL_DATA_JOB";pollAndCollect(claim);}
         } catch(FastApiResponseContractException e){finish(claim,"BLOCKED","DATA_CONTRACT_INVALID");}
         catch(BulkLedgerUploadStorage.InvalidObject|BulkLedgerUploadStorage.ObjectChanged e){finish(claim,"BLOCKED","MULTI_EVENT_ARTIFACT_INVALID");}
         catch(BulkLedgerUploadStorage.Unavailable|org.springframework.web.client.ResourceAccessException|org.springframework.web.client.HttpServerErrorException e){finish(claim,"RETRYABLE","DATA_UNAVAILABLE");}
         catch(HttpClientErrorException e){if(isDataQueueFull(e))markQueueFullPending(claim);else finish(claim,"BLOCKED","DATA_CONTRACT_INVALID");}
         catch(Blocked e){finish(claim,"BLOCKED",e.code);}
-        catch(RuntimeException e){finish(claim,"FAILED","MULTI_EVENT_ANALYSIS_FAILED");}
+        catch(RuntimeException e){
+            Throwable root=e;
+            while(root.getCause()!=null&&root.getCause()!=root)root=root.getCause();
+            String exceptionType=root.getClass().getSimpleName();
+            String errorCode=root instanceof SQLException sql&&sql.getSQLState()!=null&&sql.getSQLState().matches("[A-Z0-9]{5}")
+                    ?"SQLSTATE_"+sql.getSQLState():"MULTI_EVENT_ANALYSIS_FAILED";
+            log.warn("Multi-event analysis failed runId={} stage={} exceptionType={} errorCode={}",
+                    claim.id(),stage,exceptionType,errorCode);
+            finish(claim,"FAILED","MULTI_EVENT_ANALYSIS_FAILED");
+        }
     }
 
     boolean isDataQueueFull(HttpClientErrorException error){
@@ -358,13 +374,16 @@ public class MultiEventInvestigationService {
     /** Build and pin the ticket stream before asking Data to run the full multi-performance graph. */
     private void prepareArtifact(Claim claim) {
         if(storage==null) throw new Blocked("MULTI_EVENT_ARTIFACT_STORAGE_UNAVAILABLE");
+        String stage="LOAD_SCOPES";
         List<Scope> scopes=scopesForWorker(claim.id());
         if(scopes.size()<2) throw new Blocked("FIXED_LEDGER_SCOPE_MISSING");
+        stage="LOAD_RUN_INPUT";
         RunInput input=runInput(claim);
         Path path=null,quantityPath=null;
         try {
             path=Files.createTempFile("td-mei-", ".ndjson");
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
+            stage="WRITE_BASE_ARTIFACT";
             ArtifactWriteResult written=writeArtifactRows(claim,scopes,input,path,digest);
             long count=written.recordCount();
             if(count<1) throw new Blocked("NO_EFFECTIVE_TICKETS");
@@ -373,6 +392,7 @@ public class MultiEventInvestigationService {
             String sha=HexFormat.of().formatHex(digest.digest());
             String artifact="mei-"+claim.id().toString().replace("-","")+"-"+claim.fence();
             BulkLedgerUploadStorage.VerifiedObject stored;
+            stage="PUT_BASE_ARTIFACT";
             try(InputStream in=Files.newInputStream(path)) {
                 stored=storage.putImmutable(artifact,in,artifactBytes,sha,()->heartbeat(claim));
             }
@@ -381,6 +401,7 @@ public class MultiEventInvestigationService {
                 throw new Blocked("MULTI_EVENT_ARTIFACT_PROOF_INVALID");
             Exp3ArtifactStored quantityStored=null;
             if(exp3QuantityEvidenceEnabled){
+                stage="WRITE_QUANTITY_SIDECAR";
                 quantityPath=Files.createTempFile("td-mei-exp3-quantity-", ".ndjson");
                 MessageDigest quantityDigest=MessageDigest.getInstance("SHA-256");
                 long quantityCount=writeExp3QuantityEvidence(claim,scopes,input,quantityPath,quantityDigest);
@@ -391,6 +412,7 @@ public class MultiEventInvestigationService {
                 String quantitySha=HexFormat.of().formatHex(quantityDigest.digest());
                 String quantityArtifact=artifact+"-exp3-quantity";
                 BulkLedgerUploadStorage.VerifiedObject quantityObject;
+                stage="PUT_QUANTITY_SIDECAR";
                 try(InputStream in=Files.newInputStream(quantityPath)){
                     quantityObject=storage.putImmutable(quantityArtifact,in,quantityBytes,quantitySha,()->heartbeat(claim));
                 }
@@ -400,6 +422,7 @@ public class MultiEventInvestigationService {
                 quantityStored=new Exp3ArtifactStored(quantityArtifact,quantityObject.versionId(),quantityObject.sha256(),quantityCount);
             }
             Exp3ArtifactStored finalQuantityStored=quantityStored;
+            stage="PERSIST_ARTIFACT_METADATA";
             tx.executeWithoutResult(status->{
                 requireLease(claim);
                 int changed=jdbc.update("""
@@ -418,8 +441,18 @@ public class MultiEventInvestigationService {
                 if(changed!=1) throw new Blocked("RUN_LEASE_LOST");
             });
         } catch(Blocked e){throw e;}
-        catch(BulkLedgerUploadStorage.InvalidObject|BulkLedgerUploadStorage.ObjectChanged e){throw e;}
-        catch(Exception e){throw new RuntimeException("Multi-event artifact preparation failed",e);}
+        catch(BulkLedgerUploadStorage.InvalidObject|BulkLedgerUploadStorage.ObjectChanged e){
+            log.warn("Multi-event artifact preparation failed runId={} stage={} exceptionType={} errorCode={}",
+                    claim.id(),stage,e.getClass().getSimpleName(),"MULTI_EVENT_ARTIFACT_INVALID");
+            throw e;
+        }
+        catch(Exception e){
+            Throwable root=e;
+            while(root.getCause()!=null&&root.getCause()!=root)root=root.getCause();
+            log.warn("Multi-event artifact preparation failed runId={} stage={} exceptionType={} errorCode={}",
+                    claim.id(),stage,root.getClass().getSimpleName(),"MULTI_EVENT_ANALYSIS_FAILED");
+            throw new RuntimeException("Multi-event artifact preparation failed",e);
+        }
         finally {
             if(path!=null)try{Files.deleteIfExists(path);}catch(Exception ignored){}
             if(quantityPath!=null)try{Files.deleteIfExists(quantityPath);}catch(Exception ignored){}
@@ -557,10 +590,8 @@ public class MultiEventInvestigationService {
                         input.supplierNamespace(),scope.externalEventRef(),scope.performanceId(),scope.versionId(),
                         input.purpose(),input.keyVersion(),sourceVersion,sourceAsOf,input.analysisStartAt(),input.analysisEndAt(),
                         metadata.ledgerCompleteSnapshot(),quantityDataStatus,
-                        Set.of("NETTED","GROSS","UNKNOWN").contains(metadata.cancellationHandling())
-                                ?metadata.cancellationHandling():"UNKNOWN",
-                        Set.of("DEDUPLICATED","INCOMPLETE","UNKNOWN").contains(metadata.duplicateHandling())
-                                ?metadata.duplicateHandling():"UNKNOWN",
+                        normalizeCancellationHandling(metadata.cancellationHandling()),
+                        normalizeDuplicateHandling(metadata.duplicateHandling()),
                         "LATEST_REVISION_PER_TICKET_REFERENCE", "DEDUPLICATED".equals(metadata.duplicateHandling()),
                         policyStatus,metadata.policySnapshotId(),quantityPolicyVersion,
                         policySourceVersion,confirmedLimit,expectedAccounts,expectedRows,expectedTicketRows,
@@ -742,13 +773,13 @@ public class MultiEventInvestigationService {
         },rs->{
             try {
                 String eventType=rs.getString(1);
-                Timestamp eventAt=rs.getTimestamp(5);
+                LocalDateTime eventAt=rs.getObject(5,LocalDateTime.class);
                 var event=new MultiEventAnalysisDto.Exp3RebookingEventRecord(
                         "EXP3_REBOOKING_EVENT","exp3-quantity-evidence-v1",claim.id(),claim.tenantId(),
                         input.supplierNamespace(),scope.externalEventRef(),scope.performanceId(),scope.versionId(),
                         input.purpose(),input.keyVersion(),rs.getString(2),rs.getString(3),rs.getString(4),sourceAsOf,
                         input.analysisStartAt(),input.analysisEndAt(),eventType,
-                        eventAt==null?null:eventAt.toLocalDateTime().atOffset(ZoneOffset.UTC),
+                        eventAt==null?null:eventAt.atOffset(ZoneOffset.UTC),
                         rs.getString(6),rs.getString(7),rs.getString(8));
                 byteTotal[0]+=writeExp3Record(output,digest,event,byteTotal[0]); total[0]++;
                 checkExp3SidecarBounds(total[0],byteTotal[0]);
@@ -771,6 +802,16 @@ public class MultiEventInvestigationService {
     private static String normalizeExp3PolicyStatus(String value) {
         if("CONFIRMED".equals(value)) return "CONFIRMED";
         if("NOT_CONFIRMED".equals(value)||"POLICY_NOT_CONFIRMED".equals(value)) return "NOT_CONFIRMED";
+        return "UNKNOWN";
+    }
+
+    static String normalizeCancellationHandling(String value) {
+        if("NETTED".equals(value)||"GROSS".equals(value)||"UNKNOWN".equals(value)) return value;
+        return "UNKNOWN";
+    }
+
+    static String normalizeDuplicateHandling(String value) {
+        if("DEDUPLICATED".equals(value)||"INCOMPLETE".equals(value)||"UNKNOWN".equals(value)) return value;
         return "UNKNOWN";
     }
 
@@ -834,14 +875,14 @@ public class MultiEventInvestigationService {
     private MultiEventAnalysisDto.CancelledTicket cancelledTicketFromResultSet(ResultSet rs,Scope scope,
             RunInput input,long ordinal) throws SQLException {
         String ticketHmac=rs.getString(1),accountHmac=rs.getString(2),keyVersion=rs.getString(3),sourceVersion=rs.getString(4);
-        Timestamp cancelledAt=rs.getTimestamp(8);
+        LocalDateTime cancelledAt=rs.getObject(8,LocalDateTime.class);
         if(ordinal<1||ordinal>MAX_ARTIFACT_TICKETS||ticketHmac==null||!ticketHmac.matches("[0-9a-f]{64}")
                 ||accountHmac==null||!accountHmac.matches("[0-9a-f]{64}")||!input.keyVersion().equals(keyVersion)
                 ||sourceVersion==null||sourceVersion.isBlank()||cancelledAt==null)
             throw new Blocked("CANCELLED_TICKET_IDENTITY_INVALID");
         return new MultiEventAnalysisDto.CancelledTicket(accountHmac,ticketHmac,scope.externalEventRef(),
                 scope.performanceId(),scope.versionId(),input.supplierNamespace(),input.purpose(),keyVersion,sourceVersion,
-                ordinal,rs.getString(5),rs.getString(6),rs.getString(7),cancelledAt.toLocalDateTime().atOffset(ZoneOffset.UTC));
+                ordinal,rs.getString(5),rs.getString(6),rs.getString(7),cancelledAt.atOffset(ZoneOffset.UTC));
     }
 
     private MultiEventAnalysisDto.Ticket ticketFromResultSet(ResultSet rs,Scope scope,RunInput input,long ordinal) throws Exception {
@@ -863,9 +904,9 @@ public class MultiEventInvestigationService {
             else if(policySourceVersion==null||!policySourceVersion.equals(rowSource)||!quantityFound||!policyLimitFound||!findingLimitFound||policyLimit!=findingLimit||snapshotPolicyVersion==null||!snapshotPolicyVersion.equals(rs.getString(27))||effectiveQuantity<1||effectiveQuantity>100||policyLimit<1||policyLimit>100) {quantityStatus="INCOMPLETE";quantityReason="POLICY_QUANTITY_SOURCE_MISMATCH";}
             else {quantityStatus="COMPLETE";quantityReason="POLICY_SNAPSHOT_AND_QUANTITY_VERIFIED";quantity=(int)effectiveQuantity;confirmedLimit=policyLimit;}
         }
-        java.sql.Timestamp purchased=rs.getTimestamp(3);
+        LocalDateTime purchased=rs.getObject(3,LocalDateTime.class);
         return new MultiEventAnalysisDto.Ticket(account,reservation,scope.externalEventRef(),scope.performanceId(),scope.versionId(),ordinal,
-                input.supplierNamespace(),purpose,key,purchased==null?null:purchased.toLocalDateTime().atOffset(ZoneOffset.UTC),quantity,confirmedLimit,
+                input.supplierNamespace(),purpose,key,purchased==null?null:purchased.atOffset(ZoneOffset.UTC),quantity,confirmedLimit,
                 quantitySnapshot,policyVersion,quantitySourceVersion,rs.getString(6),rs.getString(7),rs.getString(8),rs.getString(9),rs.getString(10),
                 rs.getString(11),rs.getString(12),quantityStatus,quantityReason,rowSource,
                 rs.getString(28),rs.getString(29),rs.getString(30),nullableTime(rs,31),nullableTime(rs,32),nullableTime(rs,33),nullableTime(rs,34),
@@ -1790,7 +1831,7 @@ public class MultiEventInvestigationService {
                 else if(policySourceVersion==null||!policySourceVersion.equals(rowSource)||!quantityFound||!policyLimitFound||!findingLimitFound||policyLimit!=findingLimit||snapshotPolicyVersion==null||!snapshotPolicyVersion.equals(rs.getString(27))||effectiveQuantity<1||effectiveQuantity>100||policyLimit<1||policyLimit>100) {quantityStatus="INCOMPLETE";quantityReason="POLICY_QUANTITY_SOURCE_MISMATCH";}
                 else {quantityStatus="COMPLETE";quantityReason="POLICY_SNAPSHOT_AND_QUANTITY_VERIFIED";quantity=(int)effectiveQuantity;confirmedLimit=policyLimit;}
             }
-            java.sql.Timestamp purchased=rs.getTimestamp(3);return new MultiEventAnalysisDto.Ticket(account,reservation,scope.externalEventRef(),scope.performanceId(),scope.versionId(),n+1L,input.supplierNamespace(),purpose,key,purchased==null?null:purchased.toLocalDateTime().atOffset(ZoneOffset.UTC),quantity,confirmedLimit,quantitySnapshot,policyVersion,quantitySourceVersion,rs.getString(6),rs.getString(7),rs.getString(8),rs.getString(9),rs.getString(10),rs.getString(11),rs.getString(12),quantityStatus,quantityReason,rowSource,rs.getString(28),rs.getString(29),rs.getString(30),nullableTime(rs,31),nullableTime(rs,32),nullableTime(rs,33),nullableTime(rs,34),nullableTime(rs,35),rs.getString(36)==null?null:uuid(rs.getString(36)),rs.getString(37),nullableInteger(rs,38),nullableTime(rs,39),nullableTime(rs,40),nullableTime(rs,41));
+            LocalDateTime purchased=rs.getObject(3,LocalDateTime.class);return new MultiEventAnalysisDto.Ticket(account,reservation,scope.externalEventRef(),scope.performanceId(),scope.versionId(),n+1L,input.supplierNamespace(),purpose,key,purchased==null?null:purchased.atOffset(ZoneOffset.UTC),quantity,confirmedLimit,quantitySnapshot,policyVersion,quantitySourceVersion,rs.getString(6),rs.getString(7),rs.getString(8),rs.getString(9),rs.getString(10),rs.getString(11),rs.getString(12),quantityStatus,quantityReason,rowSource,rs.getString(28),rs.getString(29),rs.getString(30),nullableTime(rs,31),nullableTime(rs,32),nullableTime(rs,33),nullableTime(rs,34),nullableTime(rs,35),rs.getString(36)==null?null:uuid(rs.getString(36)),rs.getString(37),nullableInteger(rs,38),nullableTime(rs,39),nullableTime(rs,40),nullableTime(rs,41));
         },scope.versionId().toString(),input.tenantId().toString(),scope.eventId().toString(),input.supplierNamespace(),java.sql.Timestamp.from(input.analysisAsOf().toInstant()),java.sql.Timestamp.from(input.analysisAsOf().toInstant()),scope.policySnapshotId()==null?null:scope.policySnapshotId().toString(),scope.versionId().toString(),scope.performanceId().toString(),java.sql.Timestamp.from(input.analysisStartAt().toInstant()),java.sql.Timestamp.from(input.analysisEndAt().toInstant()),limit);}
     private void complete(Claim claim,MultiEventAnalysisDto.Response response){
         requireLease(claim);
@@ -1845,7 +1886,7 @@ public class MultiEventInvestigationService {
     private static String owner(Claim claim){return "mei-"+claim.id();}
     private static void validPage(int page,int size){if(page<0||size<1||size>100)throw invalid();}
     private static <T> Page<T> page(List<T> rows,int page,int size){boolean next=rows.size()>size;if(next)rows=rows.subList(0,size);return new Page<>(rows,page,size,next);}
-    private static UUID uuid(String value){return UUID.fromString(value);} private static OffsetDateTime time(java.sql.ResultSet rs,int index)throws java.sql.SQLException{return rs.getTimestamp(index).toLocalDateTime().atOffset(ZoneOffset.UTC);}private static OffsetDateTime nullableTime(java.sql.ResultSet rs,int index)throws java.sql.SQLException{return rs.getTimestamp(index)==null?null:time(rs,index);}private static Integer nullableInteger(java.sql.ResultSet rs,int index)throws java.sql.SQLException{int value=rs.getInt(index);return rs.wasNull()?null:value;}
+    private static UUID uuid(String value){return UUID.fromString(value);} static OffsetDateTime time(java.sql.ResultSet rs,int index)throws java.sql.SQLException{return rs.getObject(index,LocalDateTime.class).atOffset(ZoneOffset.UTC);}static OffsetDateTime nullableTime(java.sql.ResultSet rs,int index)throws java.sql.SQLException{LocalDateTime value=rs.getObject(index,LocalDateTime.class);return value==null?null:value.atOffset(ZoneOffset.UTC);}private static Integer nullableInteger(java.sql.ResultSet rs,int index)throws java.sql.SQLException{int value=rs.getInt(index);return rs.wasNull()?null:value;}
     private static Long nullableLong(java.sql.ResultSet rs,int index)throws java.sql.SQLException{long value=rs.getLong(index);return rs.wasNull()?null:value;}
     private static CaseApiException invalid(){return new CaseApiException(HttpStatus.BAD_REQUEST,"INVALID_MULTI_EVENT_INVESTIGATION_REQUEST");} private static CaseApiException incomplete(String code){return new CaseApiException(HttpStatus.CONFLICT,code);}private static CaseApiException notFound(){return new CaseApiException(HttpStatus.NOT_FOUND,"RESOURCE_NOT_FOUND");}
     public record PerformanceSelection(UUID eventId,List<UUID> performanceIds){}

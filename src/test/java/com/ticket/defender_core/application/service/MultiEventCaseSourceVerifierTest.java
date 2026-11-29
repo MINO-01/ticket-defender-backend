@@ -77,6 +77,22 @@ class MultiEventCaseSourceVerifierTest {
     }
 
     @Test
+    void storedRecheckAllowsIndependentApproverWhileCreateKeepsCreateRoles() {
+        Set<AdminRole> recheckRoles = Set.of(AdminRole.ANALYST, AdminRole.REVIEWER, AdminRole.APPROVER);
+        when(candidates.findCompletedCandidate(TENANT, RUN, CANDIDATE)).thenReturn(Optional.of(
+                new MultiEventCandidateCaseSourceReader.CompletedCandidate(COMPLETED_AT, "synthetic-exp3")));
+        when(candidates.findEventIds(TENANT, RUN)).thenReturn(List.of(EVENT_A));
+        when(access.requireEventAccess(any(UUID.class), eq(recheckRoles))).thenAnswer(call ->
+                new AdminActor("synthetic-approver", TENANT, call.getArgument(0)));
+
+        assertThat(verifier.verify(target, List.of(new CaseDto.MultiEventCandidate(RUN, CANDIDATE)), LINKED_AT, true))
+                .singleElement().satisfies(source -> assertThat(source.getMultiEventCandidateId()).isEqualTo(CANDIDATE));
+        verify(access).requireEventAccess(EVENT_A, recheckRoles);
+        // 새 사건 생성 경로는 기존 생성 역할만 요구합니다.
+        verify(access, never()).requireEventAccess(any(UUID.class), eq(CREATE_ROLES));
+    }
+
+    @Test
     void hidesMissingOrIncompleteCandidate() {
         when(candidates.findCompletedCandidate(TENANT, RUN, CANDIDATE)).thenReturn(Optional.empty());
 

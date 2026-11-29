@@ -23,6 +23,8 @@ import java.util.regex.Pattern;
 public class MultiEventCaseSourceVerifier {
     private static final Set<AdminRole> CREATE_ROLES = Set.of(AdminRole.ANALYST, AdminRole.REVIEWER);
     private static final Set<AdminRole> VIEW_ROLES = Set.of(AdminRole.TENANT_ADMIN, AdminRole.ANALYST, AdminRole.REVIEWER);
+    // 승인과 무결성 재검증은 저장된 출처를 다시 대조할 뿐이므로 독립 승인자도 같은 공연 접근 확인을 거칩니다.
+    private static final Set<AdminRole> RECHECK_ROLES = Set.of(AdminRole.ANALYST, AdminRole.REVIEWER, AdminRole.APPROVER);
     private static final Pattern CANDIDATE_ID = Pattern.compile("multi-[a-f0-9]{64}");
 
     private final MultiEventCandidateCaseSourceReader candidates;
@@ -30,6 +32,12 @@ public class MultiEventCaseSourceVerifier {
 
     public List<CaseSourceReference> verify(Case target, List<CaseDto.MultiEventCandidate> inputs,
             LocalDateTime now) {
+        return verify(target, inputs, now, false);
+    }
+
+    /** storedRecheck는 이미 연결된 출처의 DB 재검증입니다. 새 사건 생성 권한은 바꾸지 않습니다. */
+    public List<CaseSourceReference> verify(Case target, List<CaseDto.MultiEventCandidate> inputs,
+            LocalDateTime now, boolean storedRecheck) {
         if (inputs == null || inputs.isEmpty()) return List.of();
         if (inputs.size() > 30 || inputs.stream().anyMatch(input -> input == null
                 || input.runId() == null || input.candidateId() == null
@@ -41,7 +49,7 @@ public class MultiEventCaseSourceVerifier {
             MultiEventCandidateCaseSourceReader.CompletedCandidate completed = candidates
                     .findCompletedCandidate(target.getTenantId(), input.runId(), input.candidateId())
                     .orElseThrow(MultiEventCaseSourceVerifier::notFound);
-            requireScopeAccess(target, input.runId(), CREATE_ROLES);
+            requireScopeAccess(target, input.runId(), storedRecheck ? RECHECK_ROLES : CREATE_ROLES);
 
             String digest = CaseSourceVerifier.digest(target, "MULTI_EVENT_CANDIDATE",
                     input.runId().toString(), input.candidateId());

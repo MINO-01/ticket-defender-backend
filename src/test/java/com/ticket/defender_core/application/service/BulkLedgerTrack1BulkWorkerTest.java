@@ -19,6 +19,32 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class BulkLedgerTrack1BulkWorkerTest {
     @Test
+    void releasesTheFencedLeaseAfterEachFindingPageLikeTheOtherCollectionPhases() {
+        assertThat(BulkLedgerTrack1BulkWorker.FINDINGS_PAGE_LEASE_RELEASE_SQL)
+                .contains("lease_until=null").contains("fence_token=?").contains("where id=?")
+                .doesNotContain("status=");
+    }
+
+    @Test
+    void checksTheSyntheticTenantRegistrationOnlyInsideATransaction() {
+        // 등록 조회는 PESSIMISTIC_READ 잠금이라 트랜잭션 밖에서 호출하면 모든 작업이 원인 없이 실패한다.
+        var tx = org.mockito.Mockito.mock(org.springframework.transaction.support.TransactionTemplate.class);
+        var gate = org.mockito.Mockito.mock(SyntheticReservationImportGate.class);
+        var worker = new BulkLedgerTrack1BulkWorker(null, tx, null, null, gate, null, true, false, "bundle-v1");
+        UUID tenant = UUID.randomUUID();
+
+        worker.requireSyntheticScope(tenant);
+        org.mockito.Mockito.verifyNoInteractions(gate);
+
+        org.mockito.Mockito.doAnswer(invocation -> {
+            invocation.<java.util.function.Consumer<org.springframework.transaction.TransactionStatus>>getArgument(0).accept(null);
+            return null;
+        }).when(tx).executeWithoutResult(org.mockito.ArgumentMatchers.any());
+        worker.requireSyntheticScope(tenant);
+        org.mockito.Mockito.verify(gate).requireSyntheticScope(org.mockito.ArgumentMatchers.eq(tenant), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
     void rejectsLedgerRowsInsteadOfSilentlyDroppingMissingSignals() {
         assertThat(BulkLedgerTrack1BulkWorker.inputFailure("ACTIVE", "key-v1", null, null,
                 "source-v1", null, null, null, null, null)).isEqualTo("LEDGER_SIGNAL_MISSING");

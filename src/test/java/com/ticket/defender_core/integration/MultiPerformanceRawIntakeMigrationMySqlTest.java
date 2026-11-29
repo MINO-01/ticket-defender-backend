@@ -66,6 +66,10 @@ class MultiPerformanceRawIntakeMigrationMySqlTest {
                 "[]", "[]", start, end)).isZero();
         assertThat(jdbc.queryForObject(MultiEventInvestigationService.accountsExistSql(true), Integer.class,
                 "[]", "[]", start, end, start, end, "synthetic-key-v1")).isZero();
+        // IP 시간창 공유 확인 SQL도 text block 연결 결과가 실제 MySQL 구문인지 실행해 확인합니다.
+        String missing = "00000000-0000-4000-8000-000000000999";
+        assertThat(jdbc.queryForObject(MultiEventInvestigationService.ipWindowSignalSharedSql(), Integer.class,
+                missing, missing, missing, "multi-" + "0".repeat(64), start, end, missing, "RESIDENTIAL")).isZero();
     }
 
     @Test

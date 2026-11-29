@@ -70,6 +70,9 @@ class MultiPerformanceRawIntakeMigrationMySqlTest {
         String missing = "00000000-0000-4000-8000-000000000999";
         assertThat(jdbc.queryForObject(MultiEventInvestigationService.ipWindowSignalSharedSql(), Integer.class,
                 missing, missing, missing, "multi-" + "0".repeat(64), start, end, missing, "RESIDENTIAL")).isZero();
+        // exp3 예약 시각 2중 시간창 변형도 같은 인자 수로 실행되는지 확인합니다.
+        assertThat(jdbc.queryForObject(MultiEventInvestigationService.ipWindowSignalSharedSql(true), Integer.class,
+                missing, missing, missing, "multi-" + "0".repeat(64), start, end, missing, "RESIDENTIAL")).isZero();
     }
 
     @Test

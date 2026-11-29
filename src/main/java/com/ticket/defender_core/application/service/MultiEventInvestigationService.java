@@ -1660,7 +1660,7 @@ public class MultiEventInvestigationService {
           union all select p.id,p.base_version_id,p.generation_no,p.revision_no from td_bulk_ledger_versions p join l on l.base_version_id=p.id
             where p.status='PUBLISHED' and p.generation_no=l.generation_no and p.revision_no=l.revision_no-1
         ), ranked as (
-          select tv.ticket_reference_hmac,tv.account_reference_hmac,tv.ticket_status,tv.purchased_at,
+          select tv.ticket_reference_hmac,tv.account_reference_hmac,tv.ticket_status,tv.purchased_at,tv.reserved_at,
                  row_number() over(partition by tv.ticket_reference_hmac order by l.revision_no desc) rn
           from td_bulk_ledger_ticket_versions tv join l on l.id=tv.version_id
         )
@@ -1675,6 +1675,18 @@ public class MultiEventInvestigationService {
      * text block은 줄 끝 공백을 지우므로 필터 앞 공백은 \s로 보존합니다.
      */
     public static String ipWindowSignalSharedSql() {
+        return ipWindowSignalSharedSql(false);
+    }
+
+    /**
+     * exp3는 Data E3와 같이 예약 시각(reserved_at) 기준 600초 창 두 벌(0초, 300초 밀림)로 확인합니다.
+     * 예약 시각이 없으면 구매 시각으로 대체하지 않습니다. exp2는 기존 구매 시각 단일 창을 유지합니다.
+     */
+    public static String ipWindowSignalSharedSql(boolean exp3) {
+        String windows=exp3?"(select 0 offset_seconds union all select 300 offset_seconds)":"(select 0 offset_seconds)";
+        String time=exp3?"r.reserved_at":"r.purchased_at";
+        String bucket=exp3?"((timestampdiff(second,'1970-01-01 00:00:00',r.reserved_at)-w.offset_seconds) div "+IP_WINDOW_SECONDS+")"
+                :IP_WINDOW_BUCKET_SQL.formatted("r.purchased_at");
         return SIGNAL_LINEAGE_SQL+"""
             select count(*) from (
               select case when count(distinct coalesce(s.ip_network_type,'UNKNOWN'))=1 then max(coalesce(s.ip_network_type,'UNKNOWN')) else 'UNKNOWN' end kind,
@@ -1682,8 +1694,10 @@ public class MultiEventInvestigationService {
               from ranked r
               join td_bulk_ledger_track1_ticket_signals s on s.version_id=? and s.ticket_reference_hmac=r.ticket_reference_hmac
               left join td_multi_event_investigation_members m on m.run_id=? and m.candidate_id=? and m.account_reference_hmac=r.account_reference_hmac
-              where s.ip_hmac is not null and\s"""+SIGNAL_FILTER_SQL+"""
-              group by s.ip_hmac,"""+IP_WINDOW_BUCKET_SQL.formatted("r.purchased_at")+"""
+              cross join\s"""+windows+"""
+             w
+              where s.ip_hmac is not null and\s"""+time+" is not null and "+SIGNAL_FILTER_SQL+"""
+              group by s.ip_hmac,w.offset_seconds,"""+bucket+"""
             ) windows where kind=? and member_count>=2
             """;
     }
@@ -1698,7 +1712,7 @@ public class MultiEventInvestigationService {
             String kind=signal.substring("ip_window:".length());
             if(!IP_NETWORK_TYPES.contains(kind))return false;
             // Data와 같이 한 시간창 안에서 망 유형이 하나면 그 유형, 섞이면 UNKNOWN으로 판정합니다.
-            String sql=ipWindowSignalSharedSql();
+            String sql=ipWindowSignalSharedSql(EXP3_SCORE_VERSION.equals(input.scoreVersion()));
             Object[] withKind=java.util.Arrays.copyOf(args,args.length+1); withKind[args.length]=kind;
             Integer count=jdbc.queryForObject(sql,Integer.class,withKind);
             return count!=null&&count>0;

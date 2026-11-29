@@ -297,6 +297,29 @@ class SecurityApiTest {
     }
 
     @Test
+    void exp3ResourceRetentionPolicyRoutesRequireAuthenticationAndReachEventAuthorization() throws Exception {
+        String policiesPath = "/api/v1/admin/events/" + EVENT_A + "/exp3-resource-retention-policies";
+        mvc.perform(get(policiesPath))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get(policiesPath)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminToken())))
+                .andExpect(status().isNotFound());
+
+        mvc.perform(post(policiesPath)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post(policiesPath)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminToken())))
+                .andExpect(status().isNotFound());
+
+        verify(memberships, org.mockito.Mockito.times(2))
+                .findActiveMembership("admin-1", TENANT_A);
+    }
+
+    @Test
     void publicFanReportRoutesStayClosedByDefault() throws Exception {
         mvc.perform(post("/api/v1/fan-reports"))
                 .andExpect(status().isUnauthorized());

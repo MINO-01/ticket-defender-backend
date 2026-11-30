@@ -6,6 +6,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -37,6 +38,7 @@ public class InvestigationSyntheticMapExportRunner implements ApplicationRunner 
     }
 
     @Override
+    @Transactional
     public void run(ApplicationArguments args) throws Exception {
         if (!"none".equalsIgnoreCase(environment.getProperty("spring.main.web-application-type", "servlet")))
             throw new IllegalStateException("INVESTIGATION_MAP_EXPORT_REQUIRES_NON_WEB_MODE");
@@ -44,6 +46,7 @@ public class InvestigationSyntheticMapExportRunner implements ApplicationRunner 
             throw new IllegalStateException("INVESTIGATION_MAP_EXPORT_SYNTHETIC_KEY_REQUIRED");
         UUID tenantId = parseUuid("ticket-defender.investigation-reveal.synthetic-map-export.tenant-id");
         UUID eventId = parseUuid("ticket-defender.investigation-reveal.synthetic-map-export.event-id");
+        UUID requestedImportId = parseUuid("ticket-defender.investigation-reveal.synthetic-map-export.import-id");
         String configuredPath = environment.getProperty("ticket-defender.investigation-reveal.synthetic-map-export.output");
         if (configuredPath == null || configuredPath.isBlank()) throw new IllegalStateException("INVESTIGATION_MAP_EXPORT_PATH_REQUIRED");
         syntheticGate.requireSyntheticScope(tenantId, LocalDateTime.now(ZoneOffset.UTC));
@@ -76,7 +79,7 @@ public class InvestigationSyntheticMapExportRunner implements ApplicationRunner 
                           select c.*,row_number() over(partition by c.account_reference_hmac,c.encryption_key_version
                             order by c.created_at desc,c.id) as rn
                           from td_investigation_reference_ciphertexts c
-                          where c.tenant_id=? and c.event_id=? and c.account_reference_hmac is not null and c.ledger_version_id is not null
+                          where c.tenant_id=? and c.event_id=? and c.import_id=? and c.account_reference_hmac is not null and c.ledger_version_id is not null
                 ) ranked where rn=1 order by account_reference_hmac
                         """, rs -> {
                     try {
@@ -96,7 +99,7 @@ public class InvestigationSyntheticMapExportRunner implements ApplicationRunner 
                     } catch (Exception failure) {
                         throw new IllegalStateException("INVESTIGATION_MAP_EXPORT_FAILED");
                     }
-                }, tenantId.toString(), eventId.toString());
+                }, tenantId.toString(), eventId.toString(), requestedImportId.toString());
             }
             Files.move(temporary, target);
             created = false;

@@ -407,7 +407,8 @@ public class MultiEventInvestigationService {
                     ||stored.byteSize()!=Files.size(path)||!sha.equals(stored.sha256()))
                 throw new Blocked("MULTI_EVENT_ARTIFACT_PROOF_INVALID");
             Exp3ArtifactStored quantityStored=null;
-            if(exp3QuantityEvidenceEnabled){
+            // 사전등록대로 수량 증거 sidecar는 exp3 요청에만 붙인다. exp2 요청과 결과는 기존 계약 그대로 둔다.
+            if(exp3QuantitySidecarApplies(exp3QuantityEvidenceEnabled,input.scoreVersion())){
                 stage="WRITE_QUANTITY_SIDECAR";
                 quantityPath=Files.createTempFile("td-mei-exp3-quantity-", ".ndjson");
                 MessageDigest quantityDigest=MessageDigest.getInstance("SHA-256");
@@ -1674,6 +1675,11 @@ public class MultiEventInvestigationService {
      * 한 IP 시간창에 후보 구성원 두 명 이상이 같은 망 유형으로 있는지 세는 SQL입니다.
      * text block은 줄 끝 공백을 지우므로 필터 앞 공백은 \s로 보존합니다.
      */
+    /** exp3 수량 증거 sidecar는 기능 설정이 켜져 있고 요청이 exp3 점수 버전일 때만 보낸다. */
+    static boolean exp3QuantitySidecarApplies(boolean exp3QuantityEvidenceEnabled,String scoreVersion){
+        return exp3QuantityEvidenceEnabled&&EXP3_SCORE_VERSION.equals(scoreVersion);
+    }
+
     public static String ipWindowSignalSharedSql() {
         return ipWindowSignalSharedSql(false);
     }

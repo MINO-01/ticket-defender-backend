@@ -75,6 +75,14 @@ class MultiEventInvestigationServiceTest {
     }
 
     @Test
+    void exp3QuantitySidecarIsOptInForExp3RequestsOnly() {
+        // exp2 요청에 exp3 수량 sidecar를 붙이면 Data가 exp3 전용 HIGH_QUANTITY 근거를 만들어 exp2 결과가 달라진다.
+        assertThat(MultiEventInvestigationService.exp3QuantitySidecarApplies(true, MultiEventInvestigationService.EXP3_SCORE_VERSION)).isTrue();
+        assertThat(MultiEventInvestigationService.exp3QuantitySidecarApplies(true, MultiEventInvestigationService.SCORE_VERSION)).isFalse();
+        assertThat(MultiEventInvestigationService.exp3QuantitySidecarApplies(false, MultiEventInvestigationService.EXP3_SCORE_VERSION)).isFalse();
+    }
+
+    @Test
     void largeArtifactOmitsCancelledRowsWhenTransferIsDisabled() throws Exception {
         stubArtifactRows();
 

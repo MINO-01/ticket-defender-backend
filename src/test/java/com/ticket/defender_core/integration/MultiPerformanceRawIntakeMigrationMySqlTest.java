@@ -25,7 +25,8 @@ class MultiPerformanceRawIntakeMigrationMySqlTest {
             "bulk-ledger-track1-signal-source-migration.sql",
             "multi-event-multi-performance-migration.sql",
             "multi-event-exp3-e1-candidate-migration.sql",
-            "multi-event-exp3-e2-candidate-link-migration.sql"
+            "multi-event-exp3-e2-candidate-link-migration.sql",
+            "multi-event-exp3-feature-stage-migration.sql"
     };
 
     /** Data의 int(purchased_at.timestamp()) // 600 으로 계산한 기대 구간입니다. */
@@ -74,6 +75,10 @@ class MultiPerformanceRawIntakeMigrationMySqlTest {
         // exp3 예약 시각 2중 시간창 변형도 같은 인자 수로 실행되는지 확인합니다.
         assertThat(jdbc.queryForObject(MultiEventInvestigationService.ipWindowSignalSharedSql(true), Integer.class,
                 missing, missing, missing, "multi-" + "0".repeat(64), start, end, missing, "RESIDENTIAL")).isZero();
+        // 평가 전용 exp3 기능 단계는 등록된 projection과만 짝지을 수 있습니다.
+        assertThat(checkClause(jdbc, "td_multi_event_investigation_runs", "chk_mei_run_state"))
+                .contains("projection-v3-exp3-e1-ipwindow-purchase-0offset", "projection-v3-exp3-e1-e2-ipwindow-purchase-0offset",
+                        "E1_E2_E3", "EXP2");
         // E2 링크 표는 자격 통과 방향만 받고 자기 참조와 알 수 없는 근거를 거절합니다.
         assertThat(checkClause(jdbc, "td_multi_event_investigation_resource_links", "chk_mei_resource_link_values"))
                 .contains("MULTI_TYPE_SHARED", "SINGLE_TYPE_VERIFIED_Q").doesNotContain("NOT_QUALIFIED");

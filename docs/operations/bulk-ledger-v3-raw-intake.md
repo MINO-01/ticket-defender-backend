@@ -163,3 +163,4 @@ v3 = v2 필수 열 전부 + 아래 선택 열. 열이 없거나 값이 비면 �
 11. `bulk-ledger-import-bl07-snapshot-checkpoint-migration.sql` (Backend PR 5 보완, v2/v3 FULL_SNAPSHOT의 `cursorEnd`와 `sourceSequenceEnd` 저장 규칙을 supplier scope 제약에 반영)
 12. `multi-event-exp3-e1-candidate-migration.sql` (10번 이후 적용. REBOOK_CHAIN 근거가 있는 exp3 E1 후보만 단일 회차와 관계 행 0건을 허용하고 그 외 후보 제약은 보존)
 13. `multi-event-exp3-e2-candidate-link-migration.sql` (12번 이후 적용, 추가형. exp3 E2 후보 간 직접 링크 저장)
+14. `multi-event-exp3-feature-stage-migration.sql` (13번 이후 적용. 평가 전용 exp3 기능 단계 기록)

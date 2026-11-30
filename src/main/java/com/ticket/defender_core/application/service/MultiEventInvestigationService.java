@@ -73,6 +73,18 @@ public class MultiEventInvestigationService {
     public static final String SCORE_VERSION="score-v2-exp2-multi-performance-recurrence";
     public static final String EXP3_SCORE_VERSION="score-v3-exp3-continuity";
     public static final String EXP3_PROJECTION_VERSION="projection-v3-exp3-continuity-ipwindow-2offset";
+    /** 보충 사전등록 1절: 평가 전용 exp3 기능 단계와 projection의 고정 대응입니다. 기본 단계는 전체 exp3입니다. */
+    public static final String EXP3_E1_PROJECTION_VERSION="projection-v3-exp3-e1-ipwindow-purchase-0offset";
+    public static final String EXP3_E1_E2_PROJECTION_VERSION="projection-v3-exp3-e1-e2-ipwindow-purchase-0offset";
+    public static final String DEFAULT_EXP3_STAGE="E1_E2_E3";
+    static final Map<String,String> EXP3_STAGE_PROJECTIONS=Map.of("E1",EXP3_E1_PROJECTION_VERSION,
+            "E1_E2",EXP3_E1_E2_PROJECTION_VERSION,DEFAULT_EXP3_STAGE,EXP3_PROJECTION_VERSION);
+
+    /** projection으로 실행한 exp3 기능 단계를 찾습니다. exp3 projection이 아니면 null입니다. */
+    static String exp3StageOf(String projectionVersion){
+        return EXP3_STAGE_PROJECTIONS.entrySet().stream().filter(entry->entry.getValue().equals(projectionVersion))
+                .map(Map.Entry::getKey).findFirst().orElse(null);
+    }
     static final String EXP2_PROJECTION_VERSION="projection-v2.2-exp2-ipwindow-softhub";
     /** event 수로 R을 계산하던 퇴역 모델입니다. 저장된 실행은 읽기만 하고 다시 실행하지 않습니다. */
     public static final String RETIRED_SCORE_VERSION="score-v2-exp2-multi-event-recurrence";
@@ -103,6 +115,8 @@ public class MultiEventInvestigationService {
     private final JdbcTemplate jdbc; private final TransactionTemplate tx; private final CandidatePipelineAccess access; private final FastApiAdapter data;
     private final BulkLedgerUploadStorage storage;
     private final boolean enabled; private final boolean cancelledTicketTransferEnabled; private final boolean exp3QuantityEvidenceEnabled; private final boolean exp3ModelEnabled;
+    /** 격리 평가 환경에서만 켜는 설정입니다. 꺼져 있으면 기능 단계와 기준 시각 지정 요청을 거절합니다. */
+    @Value("${ticket-defender.multi-event-investigation.evaluation-options.enabled:false}") private boolean evaluationOptionsEnabled=false;
     private final Set<String> approvedSupplierNamespaces; private final ObjectMapper json=JsonMapper.builder().build();
     @Value("${ticket-defender.bulk-ledger-upload.max-bytes:1073741824}") private long maxArtifactBytes=DEFAULT_MAX_ARTIFACT_BYTES;
     @Autowired
@@ -213,8 +227,23 @@ public class MultiEventInvestigationService {
         if(scopes.stream().anyMatch(scope->scope.sourceBatchId()==null||scope.sourceBatchId().isBlank())) throw incomplete("MULTI_EVENT_SOURCE_BATCH_UNAVAILABLE");
         IdentityContract contract=identity(scopes); if(contract==null) throw incomplete("MULTI_EVENT_IDENTITY_CONTRACT_UNAVAILABLE");
         String scoreVersion=input.scoreVersion()==null?SCORE_VERSION:input.scoreVersion();
-        String projectionVersion=projectionVersion(scoreVersion);
+        // 평가 전용 선택값(기능 단계, 기준 시각)은 격리 평가 환경 설정이 켜진 경우에만 받습니다.
+        boolean evaluationOptions=input.featureStage()!=null||input.analysisAsOf()!=null;
+        if(evaluationOptions&&!evaluationOptionsEnabled) throw incomplete("EVALUATION_OPTIONS_DISABLED");
+        String featureStage=null;
+        String projectionVersion;
+        if(EXP3_SCORE_VERSION.equals(scoreVersion)){
+            featureStage=input.featureStage()==null?DEFAULT_EXP3_STAGE:input.featureStage();
+            projectionVersion=EXP3_STAGE_PROJECTIONS.get(featureStage);
+        } else {
+            if(input.featureStage()!=null&&!"EXP2".equals(input.featureStage()))throw invalid();
+            projectionVersion=projectionVersion(scoreVersion);
+            if(projectionVersion!=null)featureStage="EXP2";
+        }
         if(projectionVersion==null)throw invalid();
+        OffsetDateTime now=OffsetDateTime.now(ZoneOffset.UTC);
+        OffsetDateTime requestedAsOf=input.analysisAsOf()==null?null:input.analysisAsOf().withOffsetSameInstant(ZoneOffset.UTC);
+        if(requestedAsOf!=null&&(requestedAsOf.isBefore(input.analysisEndAt())||requestedAsOf.isAfter(now)))throw invalid();
         if(EXP3_SCORE_VERSION.equals(scoreVersion)){
             if(!exp3ModelEnabled)throw incomplete("EXP3_ANALYSIS_DISABLED");
             if(!cancelledTicketTransferEnabled||!exp3QuantityEvidenceEnabled)
@@ -223,14 +252,19 @@ public class MultiEventInvestigationService {
         String canonical=canonicalLedgerVersionRows(scopes);
         String ledgerDigest=CandidatePipelineSupport.sha256("MEI_LEDGER_VERSION_SET",canonical);
         String policySnapshotSet=scopes.stream().sorted(Comparator.comparing((Scope s)->s.eventId().toString()).thenComparing(s->s.performanceId().toString())).map(s->s.eventId()+"|"+s.performanceId()+"|"+(s.policySnapshotId()==null?"UNAVAILABLE":s.policySnapshotId())).reduce((a,b)->a+"\n"+b).orElse("");
-        String requestDigest=CandidatePipelineSupport.sha256("MEI_REQUEST",ledgerDigest,policySnapshotSet,supplier,contract.purpose(),contract.keyVersion(),input.analysisStartAt().toInstant().toString(),input.analysisEndAt().toInstant().toString(),scoreVersion,projectionVersion);
+        String requestDigest=evaluationOptions
+                ?CandidatePipelineSupport.sha256("MEI_REQUEST",ledgerDigest,policySnapshotSet,supplier,contract.purpose(),contract.keyVersion(),input.analysisStartAt().toInstant().toString(),input.analysisEndAt().toInstant().toString(),scoreVersion,projectionVersion,
+                        "EVALUATION",featureStage,requestedAsOf==null?"REQUEST_TIME":requestedAsOf.toInstant().toString())
+                :CandidatePipelineSupport.sha256("MEI_REQUEST",ledgerDigest,policySnapshotSet,supplier,contract.purpose(),contract.keyVersion(),input.analysisStartAt().toInstant().toString(),input.analysisEndAt().toInstant().toString(),scoreVersion,projectionVersion);
         String keyDigest=CandidatePipelineSupport.sha256("MEI_IDEMPOTENCY",first.tenantId().toString(),first.membershipId().toString(),idempotencyKey);
-        OffsetDateTime analysisAsOf=OffsetDateTime.now(ZoneOffset.UTC);
+        // 평가 세트는 모델 사이 E2 보유기간 판정 기준을 같게 하려고 지정한 T_asOf를 쓰고, 그 밖에는 요청 시각을 씁니다.
+        OffsetDateTime analysisAsOf=requestedAsOf==null?now:requestedAsOf;
+        String storedStage=featureStage;
         return tx.execute(status->{
             List<Existing> existing=jdbc.query("select id,request_digest,status from td_multi_event_investigation_runs where tenant_id=? and requester_membership_id=? and idempotency_key_digest=?",(rs,n)->new Existing(uuid(rs.getString(1)),rs.getString(2),rs.getString(3)),first.tenantId().toString(),first.membershipId().toString(),keyDigest);
             if(!existing.isEmpty()) { Existing replay=existing.getFirst(); if(!requestDigest.equals(replay.requestDigest())) throw incomplete("IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST"); return new Accepted(replay.id(),true,replay.status()); }
             UUID run=UUID.randomUUID();
-            jdbc.update("insert into td_multi_event_investigation_runs(id,tenant_id,requester_membership_id,idempotency_key_digest,request_digest,ledger_version_set_digest,supplier_namespace,hmac_purpose,hmac_key_version,score_version,projection_version,analysis_as_of,analysis_start_at,analysis_end_at,status,created_at,updated_at) values(?,?,?,?,?,?,?,'TRACK1_CONNECTION',?,?,?,?,?,?,'PENDING',utc_timestamp(6),utc_timestamp(6))",run.toString(),first.tenantId().toString(),first.membershipId().toString(),keyDigest,requestDigest,ledgerDigest,supplier,contract.keyVersion(),scoreVersion,projectionVersion,java.sql.Timestamp.from(analysisAsOf.toInstant()),java.sql.Timestamp.from(input.analysisStartAt().toInstant()),java.sql.Timestamp.from(input.analysisEndAt().toInstant()));
+            jdbc.update("insert into td_multi_event_investigation_runs(id,tenant_id,requester_membership_id,idempotency_key_digest,request_digest,ledger_version_set_digest,supplier_namespace,hmac_purpose,hmac_key_version,score_version,projection_version,feature_stage,analysis_as_of,analysis_start_at,analysis_end_at,status,created_at,updated_at) values(?,?,?,?,?,?,?,'TRACK1_CONNECTION',?,?,?,?,?,?,?,'PENDING',utc_timestamp(6),utc_timestamp(6))",run.toString(),first.tenantId().toString(),first.membershipId().toString(),keyDigest,requestDigest,ledgerDigest,supplier,contract.keyVersion(),scoreVersion,projectionVersion,storedStage,java.sql.Timestamp.from(analysisAsOf.toInstant()),java.sql.Timestamp.from(input.analysisStartAt().toInstant()),java.sql.Timestamp.from(input.analysisEndAt().toInstant()));
             for(Scope value:scopes) jdbc.update("insert into td_multi_event_investigation_scopes(run_id,tenant_id,event_id,performance_id,ledger_version_id,external_event_ref,source_batch_id,policy_snapshot_id) values(?,?,?,?,?,?,?,?)",run.toString(),first.tenantId().toString(),value.eventId().toString(),value.performanceId().toString(),value.versionId().toString(),value.externalEventRef(),value.sourceBatchId(),value.policySnapshotId()==null?null:value.policySnapshotId().toString());
             return new Accepted(run,false,"PENDING");
         });
@@ -939,7 +973,7 @@ public class MultiEventInvestigationService {
                 input.keyVersion(),input.ledgerDigest(),input.analysisAsOf(),input.analysisStartAt(),input.analysisEndAt(),input.scoreVersion(),input.projectionVersion(),
                 scopes.stream().sorted(Comparator.comparing((Scope s)->s.eventId().toString()).thenComparing(s->s.performanceId().toString())).map(s->
                         new MultiEventAnalysisDto.ArtifactLedgerScope(s.externalEventRef(),s.eventId(),s.performanceId(),s.versionId(),s.sourceBatchId(),s.policySnapshotId())).toList(),
-                quantityReference);
+                quantityReference,exp3StageOf(input.projectionVersion()));
         var accepted=data.createMultiEventJob(new MultiEventAnalysisDto.ArtifactCreate(manifest),dataJobIdempotencyKey(claim.id()));
         if(accepted==null||accepted.jobId()==null||!Set.of("QUEUED","RUNNING","COMPLETED","FAILED","INPUT_REJECTED","INTERRUPTED").contains(accepted.status()))
             throw new FastApiResponseContractException("Data returned an invalid multi-event job registration");
@@ -1086,7 +1120,7 @@ public class MultiEventInvestigationService {
             for(var candidate:page.records()) {
                 if(candidate==null||candidate.candidateId()==null||!seenCandidates.add(candidate.candidateId()))
                     throw new FastApiResponseContractException("Data returned a duplicate or invalid candidate page row");
-                validateCandidateSummary(candidate,fixedScopes,input.scoreVersion());
+                validateCandidateSummary(candidate,fixedScopes,input.scoreVersion(),input.projectionVersion());
                 CandidateBudget budget=budgets.get(candidate.candidateId());
                 if(budget==null||budget.memberCount()!=candidate.distinctAccountCount())
                     throw new FastApiResponseContractException("Data candidate changed after row-budget preflight");
@@ -1139,7 +1173,7 @@ public class MultiEventInvestigationService {
             for(var candidate:page.records()) {
                 if(candidate==null||candidate.candidateId()==null||budgets.containsKey(candidate.candidateId()))
                     throw new FastApiResponseContractException("Data returned a duplicate or invalid candidate during preflight");
-                validateCandidateSummary(candidate,fixedScopes,input.scoreVersion());
+                validateCandidateSummary(candidate,fixedScopes,input.scoreVersion(),input.projectionVersion());
                 if(candidate.distinctAccountCount()>MAX_IMPORTED_MEMBER_ROWS-memberRows)
                     throw new Blocked("MULTI_EVENT_CANDIDATE_MEMBER_ROW_BUDGET_EXCEEDED");
                 memberRows+=candidate.distinctAccountCount();
@@ -1293,8 +1327,14 @@ public class MultiEventInvestigationService {
 
     void validateCandidateSummary(MultiEventAnalysisDto.CandidateSummary candidate,
             Map<String,MultiEventAnalysisDto.LedgerScope> fixedScopes,String expectedScoreVersion) {
+        validateCandidateSummary(candidate,fixedScopes,expectedScoreVersion,projectionVersion(expectedScoreVersion));
+    }
+
+    void validateCandidateSummary(MultiEventAnalysisDto.CandidateSummary candidate,
+            Map<String,MultiEventAnalysisDto.LedgerScope> fixedScopes,String expectedScoreVersion,String expectedProjection) {
         boolean exp3=EXP3_SCORE_VERSION.equals(expectedScoreVersion);
-        String expectedProjection=projectionVersion(expectedScoreVersion);
+        // E1 단계는 E2를 적용하지 않으므로 직접 링크와 RESOURCE_CONTINUITY가 있으면 안 됩니다.
+        boolean e2Applied=!exp3||!"E1".equals(exp3StageOf(expectedProjection));
         if(candidate.candidateId()==null||!candidate.candidateId().matches("multi-[a-f0-9]{64}")
                 ||!expectedScoreVersion.equals(candidate.scoreVersion())
                 ||!Objects.equals(expectedProjection,candidate.projectionVersion())
@@ -1333,7 +1373,7 @@ public class MultiEventInvestigationService {
         double expectedRecurrence=Math.min((candidate.distinctPerformanceCount()-1)/3.0,1.0);
         double expectedBehavior=.5*score.Q()+.5*score.R();
         // E2 링크가 있으면 R은 P0와 자격을 통과한 직접 이웃 P0의 합집합 회차 수로 계산합니다(사전등록 P_R3).
-        Double e2Recurrence=validateResourceContinuityLinks(candidate,fixedScopes,exp3);
+        Double e2Recurrence=validateResourceContinuityLinks(candidate,fixedScopes,exp3,e2Applied);
         if(Math.abs(score.R()-(e2Recurrence==null?expectedRecurrence:e2Recurrence))>1e-9
                 ||Math.abs(score.B()-expectedBehavior)>1e-9
                 ||!roundedScoreConsistent(score.score(),score.L()*score.G()*score.B())
@@ -1352,6 +1392,14 @@ public class MultiEventInvestigationService {
      */
     Double validateResourceContinuityLinks(MultiEventAnalysisDto.CandidateSummary candidate,
             Map<String,MultiEventAnalysisDto.LedgerScope> fixedScopes,boolean exp3){
+        return validateResourceContinuityLinks(candidate,fixedScopes,exp3,true);
+    }
+
+    Double validateResourceContinuityLinks(MultiEventAnalysisDto.CandidateSummary candidate,
+            Map<String,MultiEventAnalysisDto.LedgerScope> fixedScopes,boolean exp3,boolean e2Applied){
+        if(!e2Applied&&((candidate.resourceContinuityLinks()!=null&&!candidate.resourceContinuityLinks().isEmpty())
+                ||(candidate.availableSignals()!=null&&candidate.availableSignals().contains("RESOURCE_CONTINUITY"))))
+            throw new FastApiResponseContractException("Data returned resource-continuity evidence for a stage without E2");
         var links=candidate.resourceContinuityLinks()==null?List.<MultiEventAnalysisDto.ResourceContinuityLink>of():candidate.resourceContinuityLinks();
         var active=candidate.resourceContinuityActiveScopes()==null?List.<MultiEventAnalysisDto.LedgerScope>of():candidate.resourceContinuityActiveScopes();
         Double q=candidate.resourceContinuityVerifiedQ();
@@ -1943,7 +1991,8 @@ public class MultiEventInvestigationService {
             String kind=signal.substring("ip_window:".length());
             if(!IP_NETWORK_TYPES.contains(kind))return false;
             // Data와 같이 한 시간창 안에서 망 유형이 하나면 그 유형, 섞이면 UNKNOWN으로 판정합니다.
-            String sql=ipWindowSignalSharedSql(EXP3_SCORE_VERSION.equals(input.scoreVersion()));
+            // E3(예약 시각 두 창)는 전체 exp3 단계에서만 적용합니다. E1, E1_E2는 exp2와 같은 구매 시각 창입니다.
+            String sql=ipWindowSignalSharedSql(EXP3_PROJECTION_VERSION.equals(input.projectionVersion()));
             Object[] withKind=java.util.Arrays.copyOf(args,args.length+1); withKind[args.length]=kind;
             Integer count=jdbc.queryForObject(sql,Integer.class,withKind);
             return count!=null&&count>0;
@@ -2163,11 +2212,19 @@ public class MultiEventInvestigationService {
     private static Long nullableLong(java.sql.ResultSet rs,int index)throws java.sql.SQLException{long value=rs.getLong(index);return rs.wasNull()?null:value;}
     private static CaseApiException invalid(){return new CaseApiException(HttpStatus.BAD_REQUEST,"INVALID_MULTI_EVENT_INVESTIGATION_REQUEST");} private static CaseApiException incomplete(String code){return new CaseApiException(HttpStatus.CONFLICT,code);}private static CaseApiException notFound(){return new CaseApiException(HttpStatus.NOT_FOUND,"RESOURCE_NOT_FOUND");}
     public record PerformanceSelection(UUID eventId,List<UUID> performanceIds){}
-    public record CreateRequest(List<UUID> eventIds,List<PerformanceSelection> performanceSelections,OffsetDateTime analysisStartAt,OffsetDateTime analysisEndAt,String scoreVersion){
+    /** featureStage와 analysisAsOf는 격리 평가 환경에서만 쓰는 선택값입니다. */
+    public record CreateRequest(List<UUID> eventIds,List<PerformanceSelection> performanceSelections,OffsetDateTime analysisStartAt,OffsetDateTime analysisEndAt,String scoreVersion,
+                                String featureStage,OffsetDateTime analysisAsOf){
         public CreateRequest(List<UUID> eventIds,List<PerformanceSelection> performanceSelections,OffsetDateTime analysisStartAt,OffsetDateTime analysisEndAt){
-            this(eventIds,performanceSelections,analysisStartAt,analysisEndAt,null);
+            this(eventIds,performanceSelections,analysisStartAt,analysisEndAt,null,null,null);
+        }
+        public CreateRequest(List<UUID> eventIds,List<PerformanceSelection> performanceSelections,OffsetDateTime analysisStartAt,OffsetDateTime analysisEndAt,String scoreVersion){
+            this(eventIds,performanceSelections,analysisStartAt,analysisEndAt,scoreVersion,null,null);
         }
     }
+
+    /** 시험과 격리 평가 설정에서만 평가 전용 선택값을 켭니다. */
+    void enableEvaluationOptionsForTest(boolean value){this.evaluationOptionsEnabled=value;}
     public record ModelOption(String scoreVersion,String projectionVersion,boolean enabled,String disabledReason){}
     public record Accepted(UUID runId,boolean existing,String status){}
     public record Run(UUID id,String status,String failureCode,String ledgerVersionSetDigest,String scoreVersion,String projectionVersion,String algorithmVersion,OffsetDateTime analysisAsOf,OffsetDateTime analysisStartAt,OffsetDateTime analysisEndAt,OffsetDateTime createdAt,OffsetDateTime updatedAt,OffsetDateTime completedAt){}

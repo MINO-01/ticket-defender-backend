@@ -4,6 +4,7 @@ import com.ticket.defender_core.domain.EvidenceAsset;
 import com.ticket.defender_core.domain.FanReport;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -26,7 +27,8 @@ public final class AdminFanReportDto {
             FanReport.ReportType reportType,
             FanReport.IntakeStatus intakeStatus,
             OffsetDateTime receivedAt,
-            OffsetDateTime submittedPerformanceAt,
+            LocalDateTime submittedPerformanceAt,
+            String submittedPerformanceTimeBasis,
             long evidenceCount,
             long storedEvidenceCount
     ) {
@@ -66,7 +68,8 @@ public final class AdminFanReportDto {
             FanReport.IntakeStatus intakeStatus,
             OffsetDateTime receivedAt,
             OffsetDateTime retentionUntil,
-            OffsetDateTime submittedPerformanceAt,
+            LocalDateTime submittedPerformanceAt,
+            String submittedPerformanceTimeBasis,
             String seatArea,
             String description,
             String listingUrl,

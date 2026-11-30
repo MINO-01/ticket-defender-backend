@@ -56,6 +56,8 @@ class InvestigationSyntheticMapExportRunnerTest {
                 .thenReturn(tenant.toString());
         when(environment.getRequiredProperty("ticket-defender.investigation-reveal.synthetic-map-export.event-id"))
                 .thenReturn(event.toString());
+        when(environment.getRequiredProperty("ticket-defender.investigation-reveal.synthetic-map-export.import-id"))
+                .thenReturn("7a7626f7-b313-43ee-97ae-822069ad78f2");
         when(environment.getProperty("ticket-defender.investigation-reveal.synthetic-map-export.output"))
                 .thenReturn(output);
         when(cipher.enabled()).thenReturn(true);

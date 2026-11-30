@@ -166,7 +166,16 @@ public final class MultiEventAnalysisDto {
                                   List<String> excludedSignals, List<String> unavailableSignals,
                                   List<String> normalSharingPossibilities, ScoreBreakdown scoreBreakdown,
                                   String familyId, String parentCandidateId, int childCount, Double familyScore,
-                                  List<EvidenceReason> reasons) { }
+                                  List<EvidenceReason> reasons, Double resourceContinuityVerifiedQ,
+                                  List<LedgerScope> resourceContinuityActiveScopes,
+                                  List<ResourceContinuityLink> resourceContinuityLinks) { }
+    /**
+     * exp3 E2 직접 이웃 후보 하나입니다. 자원 HMAC 값과 계정 참조는 담지 않습니다.
+     * endpointQualified가 참이면 이 후보가 이웃의 P0 회차를 자기 R3에 더합니다.
+     */
+    public record ResourceContinuityLink(String neighborCandidateId, List<String> sharedResourceTypes,
+                                         Boolean endpointQualified, Boolean neighborEndpointQualified,
+                                         String qualificationBasis, List<LedgerScope> neighborActiveScopes) { }
     public record CandidatePage(UUID jobId, String ledgerVersionSetDigest, String cursor, String nextCursor,
                                 int totalCount, List<CandidateSummary> records) { }
     public record MemberPage(UUID jobId, String candidateId, String ledgerVersionSetDigest, String cursor,

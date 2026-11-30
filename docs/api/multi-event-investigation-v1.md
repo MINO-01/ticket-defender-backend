@@ -67,6 +67,13 @@
 8. `multi-event-exp3-quantity-evidence-migration.sql` (exp3 수량 및 재예매 sidecar)
 9. `multi-event-exp3-score-version-migration.sql` (exp2 제약을 유지하면서 exp3 score/projection 조합 허용, 8번 이후 적용)
 10. `multi-event-exp3-e1-candidate-migration.sql` (9번 이후 적용. REBOOK_CHAIN 근거가 있는 exp3 E1 후보만 단일 회차와 관계 행 0건 허용)
+11. `multi-event-exp3-e2-candidate-link-migration.sql` (10번 이후 적용, 추가형. exp3 E2 후보 간 직접 링크를 자격 통과 방향별로 저장)
+
+### exp3 E2 후보 간 링크 계약
+
+Data 후보 요약은 exp3에서만 `resourceContinuityVerifiedQ`, `resourceContinuityActiveScopes`(P0), `resourceContinuityLinks`를 보낸다. 링크 하나는 이웃 후보 ID, 공유 유형(`device_id_hash`, `refund_account_hash`), 이 endpoint 자격(`endpointQualified`), 이웃 endpoint 자격, 근거(`MULTI_TYPE_SHARED`, `SINGLE_TYPE_VERIFIED_Q`, `NOT_QUALIFIED`), 이웃 P0 회차다. 자원 HMAC 값은 담지 않는다.
+
+Spring은 (1) 두 유형 이상이면 양 endpoint 통과, 한 유형이면 검증 Q 0.95 이상 endpoint만 통과, (2) R이 P0와 자격 통과 이웃 P0 합집합의 회차 수와 일치, (3) 양쪽 링크 대칭, (4) 각 P0가 고정 원장의 ACTIVE 보유 회차와 일치, (5) 공유 유형마다 두 후보 구성원 사이에 같은 HMAC 자원이 보유기간 조건 안에서 실제로 있는지 재검증한다. 하나라도 어긋나면 run은 `DATA_CONTRACT_INVALID`다. 링크 없는 `RESOURCE_CONTINUITY`도 계약 오류다. 허브 제외는 Data 판정을 따른다.
 
 대량 원장 쪽 v3 스테이징 migration을 포함한 전체 순서는 `docs/operations/bulk-ledger-v3-raw-intake.md`를 따른다.
 

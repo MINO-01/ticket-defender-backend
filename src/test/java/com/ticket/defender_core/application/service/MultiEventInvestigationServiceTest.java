@@ -405,7 +405,7 @@ class MultiEventInvestigationServiceTest {
         var candidate = new MultiEventAnalysisDto.CandidateSummary("multi-" + "c".repeat(64), "HIGH",
                 "score-v2-exp2-multi-performance-recurrence", "projection-v2.2-exp2-ipwindow-softhub",
                 3, 2, 2, 1, List.of(scopeA, scopeB), List.of("refund_account_hash"), List.of(), List.of(), List.of(), null,
-                "multi-"+"c".repeat(64),null,0,0.5,List.of());
+                "multi-"+"c".repeat(64),null,0,0.5,List.of(),null,List.of(),List.of());
         var narrowerRelation = new MultiEventAnalysisDto.RelationshipSummary("relation-refund", "refund_account_hash",
                 2, 2, List.of(scopeA, scopeB));
         var fixedScopes = java.util.Map.of(

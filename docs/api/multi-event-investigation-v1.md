@@ -68,6 +68,11 @@
 9. `multi-event-exp3-score-version-migration.sql` (exp2 제약을 유지하면서 exp3 score/projection 조합 허용, 8번 이후 적용)
 10. `multi-event-exp3-e1-candidate-migration.sql` (9번 이후 적용. REBOOK_CHAIN 근거가 있는 exp3 E1 후보만 단일 회차와 관계 행 0건 허용)
 11. `multi-event-exp3-e2-candidate-link-migration.sql` (10번 이후 적용, 추가형. exp3 E2 후보 간 직접 링크를 자격 통과 방향별로 저장)
+12. `multi-event-exp3-feature-stage-migration.sql` (11번 이후 적용. run에 평가 전용 exp3 기능 단계(`feature_stage`)를 기록하고 단계별 projection만 허용)
+
+### 평가 전용 기능 단계와 기준 시각
+
+보충 사전등록 1(태그 `exp3-prereg-supplement-1`)의 다섯 모델 평가를 위해 `POST` 요청은 선택값 `featureStage`(`E1`, `E1_E2`, `E1_E2_E3`, exp2는 `EXP2`)와 `analysisAsOf`를 받는다. 두 값은 `ticket-defender.multi-event-investigation.evaluation-options.enabled=true`인 격리 평가 환경에서만 허용하며, 그 밖에는 `EVALUATION_OPTIONS_DISABLED`로 거절한다. 생략하면 기존과 같이 전체 exp3(`E1_E2_E3`)와 요청 시각 기준이다. 단계는 projection과 고정 대응이다(`E1` -> `projection-v3-exp3-e1-ipwindow-purchase-0offset`, `E1_E2` -> `projection-v3-exp3-e1-e2-ipwindow-purchase-0offset`, `E1_E2_E3` -> `projection-v3-exp3-continuity-ipwindow-2offset`). `analysisAsOf`는 `analysisEndAt` 이상, 요청 시각 이하여야 한다. `E1` 단계 결과에 E2 링크나 `RESOURCE_CONTINUITY`가 있으면 계약 오류이며, `E1`, `E1_E2`의 IP 시간창 재검증은 exp2와 같은 구매 시각 창을 쓴다.
 
 ### exp3 E2 후보 간 링크 계약
 

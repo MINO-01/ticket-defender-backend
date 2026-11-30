@@ -80,6 +80,94 @@ class MultiEventMultiPerformanceTest {
         assertThat(updates.stream().filter(sql -> sql.contains("td_multi_event_investigation_scopes"))).hasSize(2);
     }
 
+    private MultiEventInvestigationService exp3Service(boolean evaluationOptions) {
+        var exp3 = new MultiEventInvestigationService(jdbc, tx, access, mock(FastApiAdapter.class), null, true, "supplier-a", true, true, true);
+        exp3.enableEvaluationOptionsForTest(evaluationOptions);
+        return exp3;
+    }
+
+    private static MultiEventInvestigationService.CreateRequest evaluationRequest(String scoreVersion, String stage, OffsetDateTime asOf) {
+        OffsetDateTime end = OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(5);
+        return new MultiEventInvestigationService.CreateRequest(List.of(EVENT), null, end.minusDays(1), end, scoreVersion, stage, asOf);
+    }
+
+    @Test
+    void evaluationStageAndAsOfAreRejectedOutsideTheIsolatedEvaluationSetting() {
+        stubCreate(List.of(scope(PERFORMANCE_A, VERSION_A, "supplier-a"), scope(PERFORMANCE_B, VERSION_B, "supplier-a")), "key-v1", "key-v1");
+
+        assertThatThrownBy(() -> exp3Service(false).create("eval-1",
+                evaluationRequest(MultiEventInvestigationService.EXP3_SCORE_VERSION, "E1", null)))
+                .isInstanceOf(CaseApiException.class).extracting("code").isEqualTo("EVALUATION_OPTIONS_DISABLED");
+        OffsetDateTime end = OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(5);
+        assertThatThrownBy(() -> exp3Service(false).create("eval-2", new MultiEventInvestigationService.CreateRequest(
+                List.of(EVENT), null, end.minusDays(1), end, null, null, end)))
+                .isInstanceOf(CaseApiException.class).extracting("code").isEqualTo("EVALUATION_OPTIONS_DISABLED");
+        assertThat(updates).isEmpty();
+    }
+
+    @Test
+    void evaluationStageRecordsItsRegisteredProjectionAndTheSetAsOf() {
+        stubCreate(List.of(scope(PERFORMANCE_A, VERSION_A, "supplier-a"), scope(PERFORMANCE_B, VERSION_B, "supplier-a")), "key-v1", "key-v1");
+        var request = evaluationRequest(MultiEventInvestigationService.EXP3_SCORE_VERSION, "E1", null);
+        var withAsOf = new MultiEventInvestigationService.CreateRequest(request.eventIds(), null, request.analysisStartAt(),
+                request.analysisEndAt(), request.scoreVersion(), "E1", request.analysisEndAt());
+
+        exp3Service(true).create("eval-3", withAsOf);
+
+        assertThat(updates.getFirst()).contains("feature_stage");
+        Object[] arguments = updateArguments.getFirst();
+        assertThat(arguments).contains(MultiEventInvestigationService.EXP3_E1_PROJECTION_VERSION, "E1",
+                java.sql.Timestamp.from(request.analysisEndAt().toInstant()));
+    }
+
+    @Test
+    void evaluationOptionsRejectWrongStageOrAsOfOutsideTheAllowedRange() {
+        stubCreate(List.of(scope(PERFORMANCE_A, VERSION_A, "supplier-a"), scope(PERFORMANCE_B, VERSION_B, "supplier-a")), "key-v1", "key-v1");
+        var service = exp3Service(true);
+        var base = evaluationRequest(MultiEventInvestigationService.SCORE_VERSION, null, null);
+        // exp2에는 exp3 기능 단계를 줄 수 없습니다.
+        assertThatThrownBy(() -> service.create("eval-4", new MultiEventInvestigationService.CreateRequest(base.eventIds(), null,
+                base.analysisStartAt(), base.analysisEndAt(), base.scoreVersion(), "E1", null)))
+                .isInstanceOf(CaseApiException.class).extracting("code").isEqualTo("INVALID_MULTI_EVENT_INVESTIGATION_REQUEST");
+        // 알 수 없는 단계, 분석 종료 전 기준 시각, 미래 기준 시각은 거절합니다.
+        for (var bad : List.of(
+                new MultiEventInvestigationService.CreateRequest(base.eventIds(), null, base.analysisStartAt(), base.analysisEndAt(),
+                        MultiEventInvestigationService.EXP3_SCORE_VERSION, "E3_ONLY", null),
+                new MultiEventInvestigationService.CreateRequest(base.eventIds(), null, base.analysisStartAt(), base.analysisEndAt(),
+                        base.scoreVersion(), null, base.analysisEndAt().minusSeconds(1)),
+                new MultiEventInvestigationService.CreateRequest(base.eventIds(), null, base.analysisStartAt(), base.analysisEndAt(),
+                        base.scoreVersion(), null, OffsetDateTime.now(ZoneOffset.UTC).plusMinutes(10)))) {
+            assertThatThrownBy(() -> service.create("eval-bad", bad))
+                    .isInstanceOf(CaseApiException.class).extracting("code").isEqualTo("INVALID_MULTI_EVENT_INVESTIGATION_REQUEST");
+        }
+        assertThat(updates).isEmpty();
+    }
+
+    @Test
+    void e1StageRejectsResourceContinuityAndProjectionFromAnotherStage() {
+        String exp3 = MultiEventInvestigationService.EXP3_SCORE_VERSION;
+        var score = new MultiEventAnalysisDto.ScoreBreakdown(.30,.68,.25,.50,0.0,.051,"NEUTRAL_NO_POLICY","UNKNOWN");
+        var reason = new MultiEventAnalysisDto.EvidenceReason("REBOOK_CHAIN",2,List.of(PERFORMANCE_A.toString()),1);
+        var scopes = Map.of("event-1|"+PERFORMANCE_A+"|"+VERSION_A+"|batch-a", scopeA());
+        var e1Candidate = new MultiEventAnalysisDto.CandidateSummary("multi-"+"d".repeat(64),"LOW",exp3,
+                MultiEventInvestigationService.EXP3_E1_PROJECTION_VERSION,2,1,1,0,List.of(scopeA()),List.of("REBOOK_CHAIN"),
+                List.of(),List.of(),List.of(),score,"multi-"+"d".repeat(64),null,0,score.score(),List.of(reason),null,List.of(scopeA()),List.of());
+
+        assertThatCode(() -> service.validateCandidateSummary(e1Candidate, scopes, exp3,
+                MultiEventInvestigationService.EXP3_E1_PROJECTION_VERSION)).doesNotThrowAnyException();
+        // 다른 단계 projection의 결과는 거절합니다.
+        assertThatThrownBy(() -> service.validateCandidateSummary(e1Candidate, scopes, exp3,
+                MultiEventInvestigationService.EXP3_PROJECTION_VERSION)).isInstanceOf(FastApiResponseContractException.class);
+        // E1 단계에 E2 신호가 오면 거절합니다.
+        var withE2 = new MultiEventAnalysisDto.CandidateSummary(e1Candidate.candidateId(),"LOW",exp3,
+                MultiEventInvestigationService.EXP3_E1_PROJECTION_VERSION,2,1,1,0,List.of(scopeA()),List.of("REBOOK_CHAIN","RESOURCE_CONTINUITY"),
+                List.of(),List.of(),List.of(),score,e1Candidate.familyId(),null,0,score.score(),List.of(reason),null,List.of(scopeA()),List.of());
+        assertThatThrownBy(() -> service.validateCandidateSummary(withE2, scopes, exp3,
+                MultiEventInvestigationService.EXP3_E1_PROJECTION_VERSION)).isInstanceOf(FastApiResponseContractException.class);
+        assertThat(MultiEventInvestigationService.exp3StageOf(MultiEventInvestigationService.EXP3_E1_E2_PROJECTION_VERSION)).isEqualTo("E1_E2");
+        assertThat(MultiEventInvestigationService.exp3StageOf(MultiEventInvestigationService.EXP3_PROJECTION_VERSION)).isEqualTo("E1_E2_E3");
+    }
+
     @Test
     void oneEventWithOnePerformanceIsRejected() {
         stubCreate(List.of(scope(PERFORMANCE_A, VERSION_A, "supplier-a")), "key-v1");

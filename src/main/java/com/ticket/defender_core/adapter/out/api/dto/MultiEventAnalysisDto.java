@@ -101,7 +101,20 @@ public final class MultiEventAnalysisDto {
                                    String hmacKeyVersion, String ledgerVersionSetDigest, OffsetDateTime analysisAsOf,
                                    OffsetDateTime analysisStartAt, OffsetDateTime analysisEndAt,
                                    String scoreVersion, String projectionVersion, List<ArtifactLedgerScope> ledgerScopes,
-                                   Exp3QuantityEvidenceArtifact exp3QuantityEvidenceArtifact) {
+                                   Exp3QuantityEvidenceArtifact exp3QuantityEvidenceArtifact,
+                                   @JsonInclude(JsonInclude.Include.NON_NULL) String featureStage) {
+        public ArtifactManifest(String artifactId, String objectKey, String objectVersion, String sha256,
+                               long recordCount, int cancelledTicketRecordCount, String inputFormatVersion,
+                               UUID analysisId, UUID tenantId, String supplierNamespace, String hmacPurpose,
+                               String hmacKeyVersion, String ledgerVersionSetDigest, OffsetDateTime analysisAsOf,
+                               OffsetDateTime analysisStartAt, OffsetDateTime analysisEndAt, String scoreVersion,
+                               String projectionVersion, List<ArtifactLedgerScope> ledgerScopes,
+                               Exp3QuantityEvidenceArtifact exp3QuantityEvidenceArtifact) {
+            this(artifactId, objectKey, objectVersion, sha256, recordCount, cancelledTicketRecordCount,
+                    inputFormatVersion, analysisId, tenantId, supplierNamespace, hmacPurpose, hmacKeyVersion,
+                    ledgerVersionSetDigest, analysisAsOf, analysisStartAt, analysisEndAt, scoreVersion,
+                    projectionVersion, ledgerScopes, exp3QuantityEvidenceArtifact, null);
+        }
         public ArtifactManifest(String artifactId, String objectKey, String objectVersion, String sha256,
                                long recordCount, int cancelledTicketRecordCount, String inputFormatVersion,
                                UUID analysisId, UUID tenantId, String supplierNamespace, String hmacPurpose,
@@ -111,7 +124,7 @@ public final class MultiEventAnalysisDto {
             this(artifactId, objectKey, objectVersion, sha256, recordCount, cancelledTicketRecordCount,
                     inputFormatVersion, analysisId, tenantId, supplierNamespace, hmacPurpose, hmacKeyVersion,
                     ledgerVersionSetDigest, analysisAsOf, analysisStartAt, analysisEndAt, scoreVersion,
-                    projectionVersion, ledgerScopes, null);
+                    projectionVersion, ledgerScopes, null, null);
         }
         public ArtifactManifest(String artifactId, String objectKey, String objectVersion, String sha256,
                                long recordCount, String inputFormatVersion, UUID analysisId, UUID tenantId,
@@ -121,7 +134,7 @@ public final class MultiEventAnalysisDto {
                                String scoreVersion, String projectionVersion, List<ArtifactLedgerScope> ledgerScopes) {
             this(artifactId, objectKey, objectVersion, sha256, recordCount, 0, inputFormatVersion, analysisId, tenantId,
                     supplierNamespace, hmacPurpose, hmacKeyVersion, ledgerVersionSetDigest, analysisAsOf,
-                    analysisStartAt, analysisEndAt, scoreVersion, projectionVersion, ledgerScopes, null);
+                    analysisStartAt, analysisEndAt, scoreVersion, projectionVersion, ledgerScopes, null, null);
         }
     }
     public record ArtifactCancelledTicketRecord(String recordType, CancelledTicket cancelledTicket) { }

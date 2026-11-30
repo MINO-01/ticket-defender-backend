@@ -241,8 +241,11 @@ public class FastApiAdapter {
                 || manifest.analysisEndAt().isAfter(manifest.analysisAsOf())
                 || !(MULTI_PERFORMANCE_SCORE_VERSION.equals(manifest.scoreVersion())
                     && "projection-v2.2-exp2-ipwindow-softhub".equals(manifest.projectionVersion())
+                    && manifest.featureStage() == null
                     || EXP3_SCORE_VERSION.equals(manifest.scoreVersion())
-                    && EXP3_PROJECTION_VERSION.equals(manifest.projectionVersion()))
+                    && EXP3_STAGE_PROJECTIONS.get(manifest.featureStage() == null ? "E1_E2_E3" : manifest.featureStage()) != null
+                    && EXP3_STAGE_PROJECTIONS.get(manifest.featureStage() == null ? "E1_E2_E3" : manifest.featureStage())
+                        .equals(manifest.projectionVersion()))
                 || (EXP3_SCORE_VERSION.equals(manifest.scoreVersion())
                     && (!"multi-event-exp3-evidence-ndjson-v1".equals(manifest.inputFormatVersion())
                         || manifest.exp3QuantityEvidenceArtifact() == null))
@@ -341,6 +344,11 @@ public class FastApiAdapter {
     static final String MULTI_PERFORMANCE_SCORE_VERSION = "score-v2-exp2-multi-performance-recurrence";
     static final String EXP3_SCORE_VERSION = "score-v3-exp3-continuity";
     static final String EXP3_PROJECTION_VERSION = "projection-v3-exp3-continuity-ipwindow-2offset";
+    /** 보충 사전등록 1절 exp3 기능 단계와 projection 대응입니다. */
+    static final java.util.Map<String, String> EXP3_STAGE_PROJECTIONS = java.util.Map.of(
+            "E1", "projection-v3-exp3-e1-ipwindow-purchase-0offset",
+            "E1_E2", "projection-v3-exp3-e1-e2-ipwindow-purchase-0offset",
+            "E1_E2_E3", EXP3_PROJECTION_VERSION);
     private static final String COCLUSTER = "stable_account_cocluster";
     private static final Set<String> STRONG_RELATIONSHIP_SIGNALS = Set.of("refund_account_hash", "phone_hash", "device_id_hash", "address_hash");
     private static final Set<String> EXP2_SIGNALS = Set.of("refund_account_hash", "phone_hash", "device_id_hash", "address_hash", "payment_hash",

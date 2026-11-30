@@ -165,6 +165,57 @@ class MultiEventMultiPerformanceTest {
     }
 
     @Test
+    void exp3CandidateWithoutLinksUsesActiveScopesOutsideItsEvidenceScopesForR3() {
+        // S11: 근거 회차가 A 하나여도 구성원이 B에서도 ACTIVE 티켓을 보유하면 P0={A,B}, R3=1/3입니다.
+        var score=new MultiEventAnalysisDto.ScoreBreakdown(.3,.68,.4167,.5,1/3.0,Math.round(.3*.68*(.5*.5+.5/3.0)*10_000.0)/10_000.0,"NEUTRAL_NO_POLICY","UNKNOWN");
+        var reason=new MultiEventAnalysisDto.EvidenceReason("REBOOK_CHAIN",2,List.of(PERFORMANCE_A.toString()),1);
+        var breakdown=new MultiEventAnalysisDto.ScoreBreakdown(score.L(),score.G(),.5*score.Q()+.5*score.R(),score.Q(),score.R(),
+                Math.round(score.L()*score.G()*(.5*score.Q()+.5*score.R())*10_000.0)/10_000.0,"NEUTRAL_NO_POLICY","UNKNOWN");
+        var candidate=new MultiEventAnalysisDto.CandidateSummary("multi-"+"d".repeat(64),"LOW",
+                MultiEventInvestigationService.EXP3_SCORE_VERSION,MultiEventInvestigationService.EXP3_PROJECTION_VERSION,
+                2,1,1,0,List.of(scopeA()),List.of("REBOOK_CHAIN"),List.of(),List.of(),List.of(),breakdown,
+                "multi-"+"d".repeat(64),null,0,breakdown.score(),List.of(reason),null,List.of(scopeA(),scopeB()),List.of());
+        String exp3=MultiEventInvestigationService.EXP3_SCORE_VERSION;
+
+        assertThatCode(() -> service.validateCandidateSummary(candidate,fixedScopes(),exp3)).doesNotThrowAnyException();
+        assertThat(service.validateResourceContinuityLinks(candidate,fixedScopes(),true)).isEqualTo(1/3.0);
+        // 근거 회차 수(1)로 계산한 이전 R=0은 사전등록 P0와 맞지 않아 거절합니다.
+        var oldRecurrence=new MultiEventAnalysisDto.ScoreBreakdown(.3,.68,.25,.5,0.0,Math.round(.3*.68*.25*10_000.0)/10_000.0,"NEUTRAL_NO_POLICY","UNKNOWN");
+        var stale=new MultiEventAnalysisDto.CandidateSummary(candidate.candidateId(),"LOW",exp3,MultiEventInvestigationService.EXP3_PROJECTION_VERSION,
+                2,1,1,0,List.of(scopeA()),List.of("REBOOK_CHAIN"),List.of(),List.of(),List.of(),oldRecurrence,
+                candidate.familyId(),null,0,oldRecurrence.score(),List.of(reason),null,List.of(scopeA(),scopeB()),List.of());
+        assertThatThrownBy(() -> service.validateCandidateSummary(stale,fixedScopes(),exp3)).isInstanceOf(FastApiResponseContractException.class);
+        // exp3 후보는 P0 목록을 반드시 보내야 하고, exp2 후보는 보낼 수 없습니다.
+        var missingP0=new MultiEventAnalysisDto.CandidateSummary(candidate.candidateId(),"LOW",exp3,MultiEventInvestigationService.EXP3_PROJECTION_VERSION,
+                2,1,1,0,List.of(scopeA()),List.of("REBOOK_CHAIN"),List.of(),List.of(),List.of(),breakdown,
+                candidate.familyId(),null,0,breakdown.score(),List.of(reason),null,null,List.of());
+        assertThatThrownBy(() -> service.validateResourceContinuityLinks(missingP0,fixedScopes(),true)).isInstanceOf(FastApiResponseContractException.class);
+        assertThatThrownBy(() -> service.validateResourceContinuityLinks(candidate,fixedScopes(),false)).isInstanceOf(FastApiResponseContractException.class);
+    }
+
+    @Test
+    void scoreRoundingAcceptsDataHalfEvenTieButRejectsOtherDifferences() {
+        // 실제 개발 리허설 사례: 원시값 0.10625는 Data round(짝수 쪽) 0.1062, 위쪽 반올림 0.1063입니다.
+        assertThat(MultiEventInvestigationService.roundedScoreConsistent(0.1062,0.10625)).isTrue();
+        assertThat(MultiEventInvestigationService.roundedScoreConsistent(0.1063,0.10625)).isTrue();
+        assertThat(MultiEventInvestigationService.roundedScoreConsistent(0.1061,0.10625)).isFalse();
+        assertThat(MultiEventInvestigationService.roundedScoreConsistent(0.10625,0.10625)).isFalse();
+        assertThat(MultiEventInvestigationService.roundedScoreConsistent(0.2544,0.25440001)).isTrue();
+    }
+
+    @Test
+    void e2SharedResourceMustConnectObservationsFromDifferentEvents() {
+        // 사전등록 E2: 같은 자원 값이 서로 다른 event 관측으로 이어질 때만 공유로 인정합니다.
+        assertThat(MultiEventInvestigationService.sharedAcrossEvents(
+                Map.of("token-1",Set.of("event-a")),Map.of("token-1",Set.of("event-b")))).isTrue();
+        assertThat(MultiEventInvestigationService.sharedAcrossEvents(
+                Map.of("token-1",Set.of("event-a")),Map.of("token-1",Set.of("event-a")))).isFalse();
+        assertThat(MultiEventInvestigationService.sharedAcrossEvents(
+                Map.of("token-1",Set.of("event-a")),Map.of("token-2",Set.of("event-b")))).isFalse();
+        assertThat(MultiEventInvestigationService.recurrenceFromScopes(List.of(),List.of(scopeB()))).isZero();
+    }
+
+    @Test
     void exp3E2RejectsLinksThatDoNotFollowThePreregisteredEndpointRules() {
         String exp3=MultiEventInvestigationService.EXP3_SCORE_VERSION;
         var signals=List.of("RESOURCE_CONTINUITY","device_id_hash");

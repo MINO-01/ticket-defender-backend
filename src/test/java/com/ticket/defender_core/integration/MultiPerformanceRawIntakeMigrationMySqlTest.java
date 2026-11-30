@@ -79,8 +79,8 @@ class MultiPerformanceRawIntakeMigrationMySqlTest {
                 .contains("MULTI_TYPE_SHARED", "SINGLE_TYPE_VERIFIED_Q").doesNotContain("NOT_QUALIFIED");
         // E2 P0와 자원 재검증 SQL도 text block 연결 결과를 실제 MySQL에서 같은 인자 수로 실행합니다.
         String candidate = "multi-" + "0".repeat(64);
-        assertThat(jdbc.queryForObject(MultiEventInvestigationService.resourceContinuityP0Sql(), Integer.class,
-                missing, missing, candidate, start, end)).isZero();
+        assertThat(jdbc.queryForList(MultiEventInvestigationService.resourceContinuityP0Sql(), String.class,
+                missing, missing, start, end)).isEmpty();
         assertThat(jdbc.queryForList(MultiEventInvestigationService.resourceContinuityTokenSql("device_id_hash"), String.class,
                 missing, missing, missing, candidate, start, end, missing, start, end)).isEmpty();
         assertThat(jdbc.queryForList(MultiEventInvestigationService.resourceContinuityTokenSql("refund_account_hash"), String.class,

@@ -1096,7 +1096,7 @@ public class MultiEventInvestigationService {
                 int memberEvidenceCount=collectMemberEvidence(claim,candidate,input);
                 if(memberEvidenceCount!=memberCount)throw new FastApiResponseContractException("Data candidate member evidence pages are incomplete");
                 verifyAvailableSignals(claim,candidate,input);
-                if(candidate.resourceContinuityLinks()!=null&&!candidate.resourceContinuityLinks().isEmpty())
+                if(EXP3_SCORE_VERSION.equals(input.scoreVersion()))
                     linkedCandidates.put(candidate.candidateId(),candidate);
                 Double baseline=baselineMaxScore(claim.id(),candidate.candidateId(),candidate.distinctAccountCount(),candidate.sourceScopes());
                 tx.executeWithoutResult(txStatus->{
@@ -1332,12 +1332,11 @@ public class MultiEventInvestigationService {
         // 사전 등록 정의: R = min((서로 다른 회차 수 - 1) / 3, 1)
         double expectedRecurrence=Math.min((candidate.distinctPerformanceCount()-1)/3.0,1.0);
         double expectedBehavior=.5*score.Q()+.5*score.R();
-        double expectedScore=Math.round(score.L()*score.G()*score.B()*10_000.0)/10_000.0;
         // E2 링크가 있으면 R은 P0와 자격을 통과한 직접 이웃 P0의 합집합 회차 수로 계산합니다(사전등록 P_R3).
         Double e2Recurrence=validateResourceContinuityLinks(candidate,fixedScopes,exp3);
         if(Math.abs(score.R()-(e2Recurrence==null?expectedRecurrence:e2Recurrence))>1e-9
                 ||Math.abs(score.B()-expectedBehavior)>1e-9
-                ||Math.abs(score.score()-expectedScore)>1e-9
+                ||!roundedScoreConsistent(score.score(),score.L()*score.G()*score.B())
                 ||!Set.of("VERIFIED","NEUTRAL_NO_POLICY").contains(score.quantityStatus()))
             throw new FastApiResponseContractException("Data candidate score breakdown is inconsistent");
         String band=score.score()>=.40?"HIGH":score.score()>=.20?"MEDIUM":"LOW";
@@ -1357,13 +1356,20 @@ public class MultiEventInvestigationService {
         var active=candidate.resourceContinuityActiveScopes()==null?List.<MultiEventAnalysisDto.LedgerScope>of():candidate.resourceContinuityActiveScopes();
         Double q=candidate.resourceContinuityVerifiedQ();
         boolean signal=candidate.availableSignals()!=null&&candidate.availableSignals().contains("RESOURCE_CONTINUITY");
-        if(links.isEmpty()){
-            if(!active.isEmpty()||q!=null||(exp3&&signal))
-                throw new FastApiResponseContractException("Data resource-continuity signal has no direct candidate links");
+        if(!exp3){
+            if(!links.isEmpty()||!active.isEmpty()||q!=null)
+                throw new FastApiResponseContractException("Data returned exp3 recurrence context for a non-exp3 candidate");
             return null;
         }
-        if(!exp3||!signal||links.size()>500||!sourceScopesValid(active,fixedScopes,null)
+        // 사전등록 R3: 모든 exp3 후보는 P0(ACTIVE 보유 회차)를 보내며 P0가 비면 R3=0이다.
+        if(candidate.resourceContinuityActiveScopes()==null||(!active.isEmpty()&&!sourceScopesValid(active,fixedScopes,null))
                 ||(q!=null&&(!Double.isFinite(q)||q<0||q>1)))
+            throw new FastApiResponseContractException("Data returned invalid resource-continuity context");
+        if(links.isEmpty()){
+            if(signal)throw new FastApiResponseContractException("Data resource-continuity signal has no direct candidate links");
+            return recurrenceFromScopes(active,List.of());
+        }
+        if(!signal||links.size()>500||active.isEmpty())
             throw new FastApiResponseContractException("Data returned invalid resource-continuity context");
         boolean qPasses=q!=null&&q>=.95;
         String previous=null;
@@ -1397,6 +1403,25 @@ public class MultiEventInvestigationService {
                 for(var scope:link.neighborActiveScopes())scopePerformances.add(scope.eventId()+"|"+scope.performanceId());
         }
         return Math.min((scopePerformances.size()-1)/3.0,1.0);
+    }
+
+    /**
+     * 사전등록 S = round(L x G x B, 4)를 확인합니다. Data는 Python round(가장 가까운 짝수 쪽)를 쓰므로
+     * 원시값이 정확히 반올림 경계에 있으면 위쪽 반올림과 0.0001 다를 수 있습니다. 소수 넷째 자리 값이고
+     * 원시값과의 차이가 반올림 단위의 절반 이내면 일치로 봅니다.
+     */
+    static boolean roundedScoreConsistent(double reported,double raw){
+        double scaled=reported*10_000.0;
+        return Math.abs(scaled-Math.rint(scaled))<=1e-6&&Math.abs(reported-raw)<=0.00005+1e-12;
+    }
+
+    /** P0와 자격을 통과한 이웃 P0의 고유 회차 수로 R3를 계산합니다. P0가 비면 0입니다. */
+    static double recurrenceFromScopes(List<MultiEventAnalysisDto.LedgerScope> own,List<MultiEventAnalysisDto.LedgerScope> neighbors){
+        if(own.isEmpty())return 0.0;
+        Set<String> performances=new HashSet<>();
+        for(var scope:own)performances.add(scope.eventId()+"|"+scope.performanceId());
+        for(var scope:neighbors)performances.add(scope.eventId()+"|"+scope.performanceId());
+        return Math.min((performances.size()-1)/3.0,1.0);
     }
 
     void validateReasonSummary(List<MultiEventAnalysisDto.EvidenceReason> reasons,int memberCount,int performanceCount,
@@ -1722,19 +1747,23 @@ public class MultiEventInvestigationService {
         if(linked.isEmpty())return;
         Map<String,Scope> scopeByKey=new java.util.HashMap<>();
         for(Scope scope:scopes)scopeByKey.put(scopeKey(scope),scope);
+        Map<String,Set<String>> activeByCandidate=new java.util.HashMap<>();
+        for(Scope scope:scopes)
+            for(String candidateId:candidatesHoldingActiveTicket(claim,scope,input))
+                activeByCandidate.computeIfAbsent(candidateId,key->new java.util.TreeSet<>()).add(scopeKey(scope));
         Map<String,Set<String>> p0ByCandidate=new java.util.HashMap<>();
         for(var candidate:linked.values()){
-            Set<String> expected=new java.util.TreeSet<>();
-            for(Scope scope:scopes)if(memberHoldsActiveTicket(claim,candidate.candidateId(),scope,input))expected.add(scopeKey(scope));
+            Set<String> expected=activeByCandidate.getOrDefault(candidate.candidateId(),Set.of());
             Set<String> declared=new java.util.TreeSet<>();
             for(var scope:candidate.resourceContinuityActiveScopes())declared.add(scopeKey(scope));
             if(!expected.equals(declared))
                 throw new FastApiResponseContractException("Data resource-continuity P0 scopes do not match the fixed ledger");
             p0ByCandidate.put(candidate.candidateId(),declared);
         }
-        Map<String,Set<String>> tokenCache=new java.util.HashMap<>();
+        Map<String,Map<String,Set<String>>> tokenCache=new java.util.HashMap<>();
         List<Object[]> rows=new java.util.ArrayList<>();
         for(var candidate:linked.values()){
+            if(candidate.resourceContinuityLinks()==null)continue;
             for(var link:candidate.resourceContinuityLinks()){
                 var neighbor=linked.get(link.neighborCandidateId());
                 var reverse=neighbor==null?null:neighbor.resourceContinuityLinks().stream()
@@ -1748,12 +1777,12 @@ public class MultiEventInvestigationService {
                     throw new FastApiResponseContractException("Data resource-continuity links are not symmetric");
                 if(candidate.candidateId().compareTo(neighbor.candidateId())<0){
                     for(String type:link.sharedResourceTypes()){
-                        Set<String> left=tokenCache.computeIfAbsent(candidate.candidateId()+"|"+type,
+                        Map<String,Set<String>> left=tokenCache.computeIfAbsent(candidate.candidateId()+"|"+type,
                                 key->resourceTokens(claim,candidate.candidateId(),type,p0ByCandidate.get(candidate.candidateId()),scopeByKey,input));
-                        Set<String> right=tokenCache.computeIfAbsent(neighbor.candidateId()+"|"+type,
+                        Map<String,Set<String>> right=tokenCache.computeIfAbsent(neighbor.candidateId()+"|"+type,
                                 key->resourceTokens(claim,neighbor.candidateId(),type,p0ByCandidate.get(neighbor.candidateId()),scopeByKey,input));
-                        if(java.util.Collections.disjoint(left,right))
-                            throw new FastApiResponseContractException("Data resource-continuity link has no shared retained resource in the fixed ledger");
+                        if(!sharedAcrossEvents(left,right))
+                            throw new FastApiResponseContractException("Data resource-continuity link has no shared retained resource across events in the fixed ledger");
                     }
                 }
                 if(link.endpointQualified())
@@ -1775,28 +1804,39 @@ public class MultiEventInvestigationService {
         return scope.externalEventRef()+"|"+scope.performanceId()+"|"+scope.versionId()+"|"+scope.sourceBatchId();
     }
 
-    /** 후보 구성원 중 한 명 이상이 이 회차 고정 원장에서 분석 기간 안의 ACTIVE 티켓을 가지는지 확인합니다(E2 P0). */
-    private boolean memberHoldsActiveTicket(Claim claim,String candidateId,Scope scope,RunInput input){
-        Integer count=jdbc.queryForObject(resourceContinuityP0Sql(),Integer.class,scope.versionId().toString(),claim.id().toString(),candidateId,
+    /** 이 회차 고정 원장에서 분석 기간 안의 ACTIVE 티켓을 가진 구성원이 있는 후보 ID입니다(사전등록 P0). */
+    private List<String> candidatesHoldingActiveTicket(Claim claim,Scope scope,RunInput input){
+        return jdbc.queryForList(resourceContinuityP0Sql(),String.class,scope.versionId().toString(),claim.id().toString(),
                 java.sql.Timestamp.from(input.analysisStartAt().toInstant()),java.sql.Timestamp.from(input.analysisEndAt().toInstant()));
-        return count!=null&&count>0;
     }
 
     public static String resourceContinuityP0Sql(){
         return SIGNAL_LINEAGE_SQL+"""
-            select count(*) from ranked r
-            join td_multi_event_investigation_members m on m.run_id=? and m.candidate_id=? and m.account_reference_hmac=r.account_reference_hmac
+            select distinct m.candidate_id from ranked r
+            join td_multi_event_investigation_members m on m.run_id=? and m.account_reference_hmac=r.account_reference_hmac
             where r.rn=1 and r.ticket_status='ACTIVE' and r.purchased_at>=? and r.purchased_at<?
             """;
     }
 
+    /** 같은 자원 값이 두 후보에서 서로 다른 event 관측으로 이어지는지 확인합니다(사전등록 E2). */
+    static boolean sharedAcrossEvents(Map<String,Set<String>> left,Map<String,Set<String>> right){
+        for(var entry:left.entrySet()){
+            Set<String> rightEvents=right.get(entry.getKey());
+            if(rightEvents==null)continue;
+            for(String leftEvent:entry.getValue())
+                for(String rightEvent:rightEvents)
+                    if(!leftEvent.equals(rightEvent))return true;
+        }
+        return false;
+    }
+
     /**
-     * 후보 P0 회차에서 구성원이 보유한 E2 자원 HMAC 집합입니다. Data와 같은 보유기간 규칙을 적용합니다.
+     * 후보 P0 회차에서 구성원이 보유한 E2 자원 HMAC과 관측 event입니다. Data와 같은 보유기간 규칙을 적용합니다.
      * 기기는 분석 기준 시각 이전 90일 안의 관측만, 환불계좌는 승인된 보유기간 정책 안의 관측만 인정합니다.
      */
-    private Set<String> resourceTokens(Claim claim,String candidateId,String type,Set<String> scopeKeys,
+    private Map<String,Set<String>> resourceTokens(Claim claim,String candidateId,String type,Set<String> scopeKeys,
             Map<String,Scope> scopeByKey,RunInput input){
-        Set<String> tokens=new HashSet<>();
+        Map<String,Set<String>> tokens=new java.util.HashMap<>();
         var asOf=java.sql.Timestamp.from(input.analysisAsOf().toInstant());
         for(String key:scopeKeys){
             Scope scope=scopeByKey.get(key);
@@ -1808,7 +1848,8 @@ public class MultiEventInvestigationService {
             }else if("refund_account_hash".equals(type)){
                 args.addAll(List.of(input.tenantId().toString(),scope.eventId().toString(),input.supplierNamespace(),asOf,asOf,asOf,asOf,asOf));
             }else throw new FastApiResponseContractException("Data resource-continuity type cannot be revalidated");
-            tokens.addAll(jdbc.queryForList(resourceContinuityTokenSql(type),String.class,args.toArray()));
+            for(String token:jdbc.queryForList(resourceContinuityTokenSql(type),String.class,args.toArray()))
+                tokens.computeIfAbsent(token,ignored->new HashSet<>()).add(scope.eventId().toString());
         }
         return tokens;
     }

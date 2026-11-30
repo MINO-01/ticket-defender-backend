@@ -121,12 +121,70 @@ class MultiEventMultiPerformanceTest {
         var candidate = new MultiEventAnalysisDto.CandidateSummary("multi-"+"d".repeat(64),"LOW",
                 MultiEventInvestigationService.EXP3_SCORE_VERSION,MultiEventInvestigationService.EXP3_PROJECTION_VERSION,
                 2,1,1,0,List.of(scopeA()),List.of("REBOOK_CHAIN"),List.of(),List.of(),List.of(),score,
-                "multi-"+"d".repeat(64),null,0,score.score(),List.of(reason));
+                "multi-"+"d".repeat(64),null,0,score.score(),List.of(reason),null,List.of(),List.of());
         var scopes=Map.of("event-1|"+PERFORMANCE_A+"|"+VERSION_A+"|batch-a",scopeA());
 
         assertThatCode(() -> service.validateCandidateSummary(candidate,scopes,MultiEventInvestigationService.EXP3_SCORE_VERSION))
                 .doesNotThrowAnyException();
         assertThat(MultiEventInvestigationService.relationshipSignalsConsistent(Set.of(),candidate)).isTrue();
+    }
+
+    private static MultiEventAnalysisDto.CandidateSummary e2Candidate(double q,double r,List<String> signals,
+            List<MultiEventAnalysisDto.ResourceContinuityLink> links,Double e2Q) {
+        double b=.5*q+.5*r, score=Math.round(.8*.68*b*10_000.0)/10_000.0;
+        var breakdown=new MultiEventAnalysisDto.ScoreBreakdown(.8,.68,b,q,r,score,"VERIFIED","POLICY_SNAPSHOT_AND_QUANTITY_VERIFIED");
+        String band=score>=.40?"HIGH":score>=.20?"MEDIUM":"LOW";
+        return new MultiEventAnalysisDto.CandidateSummary("multi-"+"b".repeat(64),band,
+                MultiEventInvestigationService.EXP3_SCORE_VERSION,MultiEventInvestigationService.EXP3_PROJECTION_VERSION,
+                2,1,1,1,List.of(scopeA()),signals,List.of(),List.of(),List.of(),breakdown,
+                "multi-"+"b".repeat(64),null,0,score,List.of(),e2Q,links.isEmpty()?List.of():List.of(scopeA()),links);
+    }
+
+    private static MultiEventAnalysisDto.ResourceContinuityLink e2Link(List<String> types,boolean self,boolean neighbor,String basis) {
+        return new MultiEventAnalysisDto.ResourceContinuityLink("multi-"+"a".repeat(64),types,self,neighbor,basis,List.of(scopeB()));
+    }
+
+    @Test
+    void exp3E2AcceptsLowQEndpointThatSharesTwoResourceTypesWithItsNeighbor() {
+        // 이전 run 차단 사례: 자기 근거 자원 1종, Q<0.95지만 이웃 후보와 2종을 공유하므로 사전등록상 유효합니다.
+        var link=e2Link(List.of("device_id_hash","refund_account_hash"),true,true,"MULTI_TYPE_SHARED");
+        var candidate=e2Candidate(1/3.0,1/3.0,List.of("RESOURCE_CONTINUITY","device_id_hash"),List.of(link),1/3.0);
+
+        assertThatCode(() -> service.validateCandidateSummary(candidate,fixedScopes(),MultiEventInvestigationService.EXP3_SCORE_VERSION))
+                .doesNotThrowAnyException();
+        assertThat(service.validateResourceContinuityLinks(candidate,fixedScopes(),true)).isEqualTo(1/3.0);
+    }
+
+    @Test
+    void exp3E2SingleTypeNeighborOnlyEndpointKeepsItsOwnRecurrence() {
+        var incoming=e2Link(List.of("device_id_hash"),false,true,"NOT_QUALIFIED");
+        var candidate=e2Candidate(.5,0.0,List.of("RESOURCE_CONTINUITY","device_id_hash"),List.of(incoming),.5);
+
+        assertThatCode(() -> service.validateCandidateSummary(candidate,fixedScopes(),MultiEventInvestigationService.EXP3_SCORE_VERSION))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void exp3E2RejectsLinksThatDoNotFollowThePreregisteredEndpointRules() {
+        String exp3=MultiEventInvestigationService.EXP3_SCORE_VERSION;
+        var signals=List.of("RESOURCE_CONTINUITY","device_id_hash");
+        // 한 유형 공유인데 Q<0.95 endpoint가 자격을 주장합니다.
+        var lowQSingle=e2Candidate(.5,1/3.0,signals,List.of(e2Link(List.of("device_id_hash"),true,false,"SINGLE_TYPE_VERIFIED_Q")),.5);
+        assertThatThrownBy(() -> service.validateCandidateSummary(lowQSingle,fixedScopes(),exp3)).isInstanceOf(FastApiResponseContractException.class);
+        // 링크 없는 RESOURCE_CONTINUITY는 계약 오류입니다.
+        var noLink=e2Candidate(.5,0.0,signals,List.of(),null);
+        assertThatThrownBy(() -> service.validateCandidateSummary(noLink,fixedScopes(),exp3)).isInstanceOf(FastApiResponseContractException.class);
+        // R이 P0와 이웃 P0 합집합(회차 2개, 1/3)과 다릅니다.
+        var badRecurrence=e2Candidate(1/3.0,1.0,signals,List.of(e2Link(List.of("device_id_hash","refund_account_hash"),true,true,"MULTI_TYPE_SHARED")),1/3.0);
+        assertThatThrownBy(() -> service.validateCandidateSummary(badRecurrence,fixedScopes(),exp3)).isInstanceOf(FastApiResponseContractException.class);
+        // 보유기간 계약이 없는 연락처 유형은 재검증할 수 없어 거절합니다.
+        var phone=e2Candidate(1.0,1/3.0,signals,List.of(e2Link(List.of("phone_hash"),true,false,"SINGLE_TYPE_VERIFIED_Q")),1.0);
+        assertThatThrownBy(() -> service.validateCandidateSummary(phone,fixedScopes(),exp3)).isInstanceOf(FastApiResponseContractException.class);
+        // 두 유형 공유인데 한쪽만 통과했다고 보냅니다.
+        var halfMulti=e2Candidate(1/3.0,1/3.0,signals,List.of(e2Link(List.of("device_id_hash","refund_account_hash"),true,false,"MULTI_TYPE_SHARED")),1/3.0);
+        assertThatThrownBy(() -> service.validateCandidateSummary(halfMulti,fixedScopes(),exp3)).isInstanceOf(FastApiResponseContractException.class);
+        // exp2 결과에는 E2 링크가 올 수 없습니다.
+        assertThatThrownBy(() -> service.validateResourceContinuityLinks(badRecurrence,fixedScopes(),false)).isInstanceOf(FastApiResponseContractException.class);
     }
 
     @Test
@@ -164,7 +222,7 @@ class MultiEventMultiPerformanceTest {
 
         var retired = new MultiEventAnalysisDto.CandidateSummary("multi-" + "c".repeat(64), "LOW", MultiEventInvestigationService.RETIRED_SCORE_VERSION,
                 "projection-v2.2-exp2-ipwindow-softhub", 2, 1, 2, 1, List.of(scopeA(), scopeB()), List.of("device_id_hash"), List.of(), List.of(), List.of(),
-                breakdown(recurrenceFor(2)),"multi-"+"c".repeat(64),null,0,breakdown(recurrenceFor(2)).score(),List.of());
+                breakdown(recurrenceFor(2)),"multi-"+"c".repeat(64),null,0,breakdown(recurrenceFor(2)).score(),List.of(),null,List.of(),List.of());
         assertThatThrownBy(() -> service.validateCandidateSummary(retired, fixedScopes())).isInstanceOf(FastApiResponseContractException.class);
     }
 
@@ -288,7 +346,7 @@ class MultiEventMultiPerformanceTest {
         String band = score.score() >= .40 ? "HIGH" : score.score() >= .20 ? "MEDIUM" : "LOW";
         return new MultiEventAnalysisDto.CandidateSummary("multi-" + "c".repeat(64), band, MultiEventInvestigationService.SCORE_VERSION,
                 "projection-v2.2-exp2-ipwindow-softhub", 2, events, performances, 2, List.of(scopeA(), scopeB()), available, List.of(), unavailable,
-                List.of("NORMAL_SHARED_POSSIBLE"), score,"multi-"+"c".repeat(64),null,0,score.score(),List.of());
+                List.of("NORMAL_SHARED_POSSIBLE"), score,"multi-"+"c".repeat(64),null,0,score.score(),List.of(),null,List.of(),List.of());
     }
 
     private static MultiEventAnalysisDto.LedgerScope scopeA() { return new MultiEventAnalysisDto.LedgerScope("event-1", PERFORMANCE_A, VERSION_A, "batch-a"); }

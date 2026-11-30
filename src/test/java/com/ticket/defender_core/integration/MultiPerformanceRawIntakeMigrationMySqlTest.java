@@ -24,7 +24,8 @@ class MultiPerformanceRawIntakeMigrationMySqlTest {
     private static final String[] MIGRATIONS = {
             "bulk-ledger-track1-signal-source-migration.sql",
             "multi-event-multi-performance-migration.sql",
-            "multi-event-exp3-e1-candidate-migration.sql"
+            "multi-event-exp3-e1-candidate-migration.sql",
+            "multi-event-exp3-e2-candidate-link-migration.sql"
     };
 
     /** Data의 int(purchased_at.timestamp()) // 600 으로 계산한 기대 구간입니다. */
@@ -73,6 +74,17 @@ class MultiPerformanceRawIntakeMigrationMySqlTest {
         // exp3 예약 시각 2중 시간창 변형도 같은 인자 수로 실행되는지 확인합니다.
         assertThat(jdbc.queryForObject(MultiEventInvestigationService.ipWindowSignalSharedSql(true), Integer.class,
                 missing, missing, missing, "multi-" + "0".repeat(64), start, end, missing, "RESIDENTIAL")).isZero();
+        // E2 링크 표는 자격 통과 방향만 받고 자기 참조와 알 수 없는 근거를 거절합니다.
+        assertThat(checkClause(jdbc, "td_multi_event_investigation_resource_links", "chk_mei_resource_link_values"))
+                .contains("MULTI_TYPE_SHARED", "SINGLE_TYPE_VERIFIED_Q").doesNotContain("NOT_QUALIFIED");
+        // E2 P0와 자원 재검증 SQL도 text block 연결 결과를 실제 MySQL에서 같은 인자 수로 실행합니다.
+        String candidate = "multi-" + "0".repeat(64);
+        assertThat(jdbc.queryForObject(MultiEventInvestigationService.resourceContinuityP0Sql(), Integer.class,
+                missing, missing, candidate, start, end)).isZero();
+        assertThat(jdbc.queryForList(MultiEventInvestigationService.resourceContinuityTokenSql("device_id_hash"), String.class,
+                missing, missing, missing, candidate, start, end, missing, start, end)).isEmpty();
+        assertThat(jdbc.queryForList(MultiEventInvestigationService.resourceContinuityTokenSql("refund_account_hash"), String.class,
+                missing, missing, missing, candidate, start, end, missing, missing, missing, "SUPPLIER", end, end, end, end, end)).isEmpty();
     }
 
     @Test

@@ -37,6 +37,11 @@ public class AdminFanReportQueryService {
     /** 기존 Listing Context 분석 이력 API와 같은 역할입니다. 상세 화면에서 같은 증거의 분석 이력을 이어서 조회합니다. */
     private static final Set<AdminRole> VIEW_ROLES = Set.of(AdminRole.ANALYST, AdminRole.REVIEWER);
     private static final int MAX_PAGE_SIZE = 100;
+    /**
+     * 팬이 입력한 공연 일시는 시간대 없는 현지 시각으로 접수하고 그대로 저장합니다.
+     * 서버가 시간대를 붙이지 않고 그대로 돌려주며, 이 값은 검증된 회차 시각이 아닙니다.
+     */
+    static final String SUBMITTED_PERFORMANCE_TIME_BASIS = "FAN_ENTERED_LOCAL_TIME_ZONE_UNSPECIFIED";
 
     private final AdminAccessService access;
     private final TenantEventRepository events;
@@ -58,7 +63,7 @@ public class AdminFanReportQueryService {
         List<AdminFanReportDto.Summary> items = found.stream().map(row -> {
             var count = counts.get(row.getFanReportId());
             return new AdminFanReportDto.Summary(row.getFanReportId(), row.getReceiptNumber(), row.getReportType(), row.getIntakeStatus(),
-                    utc(row.getReceivedAt()), utc(row.getSubmittedPerformanceAt()),
+                    utc(row.getReceivedAt()), row.getSubmittedPerformanceAt(), SUBMITTED_PERFORMANCE_TIME_BASIS,
                     count == null ? 0 : count.getEvidenceCount(), count == null ? 0 : count.getStoredEvidenceCount());
         }).toList();
         return new AdminFanReportDto.Page(event, items, page, pageSize, found.getTotalElements(), found.hasNext());
@@ -75,7 +80,7 @@ public class AdminFanReportQueryService {
                 report.getFanReportId()).stream().map(asset -> evidence(report, asset)).toList();
         return new AdminFanReportDto.Detail(report.getFanReportId(), report.getReceiptNumber(), event, report.getReportType(),
                 report.getIntakeStatus(), utc(report.getReceivedAt()), utc(report.getRetentionUntil()),
-                utc(report.getSubmittedPerformanceAt()), report.getSeatArea(), report.getDescription(),
+                report.getSubmittedPerformanceAt(), SUBMITTED_PERFORMANCE_TIME_BASIS, report.getSeatArea(), report.getDescription(),
                 report.getListingUrl(), report.getPlatform(), report.getSeller(), report.getAskingPrice(), evidence);
     }
 

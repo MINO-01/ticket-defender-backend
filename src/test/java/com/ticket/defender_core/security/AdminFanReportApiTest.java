@@ -187,7 +187,9 @@ class AdminFanReportApiTest {
                 .andExpect(jsonPath("$.intakeStatus").value("RECEIVED"))
                 .andExpect(jsonPath("$.receivedAt").value("2026-10-30T09:00:00Z"))
                 .andExpect(jsonPath("$.retentionUntil").value("2027-01-28T09:00:00Z"))
-                .andExpect(jsonPath("$.submittedPerformanceAt").value("2026-11-20T19:00:00Z"))
+                // 팬이 입력한 시간대 없는 현지 시각을 UTC로 바꾸지 않고 그대로 돌려줍니다.
+                .andExpect(jsonPath("$.submittedPerformanceAt").value("2026-11-20T19:00:00"))
+                .andExpect(jsonPath("$.submittedPerformanceTimeBasis").value("FAN_ENTERED_LOCAL_TIME_ZONE_UNSPECIFIED"))
                 .andExpect(jsonPath("$.seatArea").value("A구역"))
                 .andExpect(jsonPath("$.description").value("합성 제보 설명"))
                 .andExpect(jsonPath("$.listingUrl").value("https://resale.example.test/listing/1"))

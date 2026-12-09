@@ -7,6 +7,7 @@ import com.ticket.defender_core.adapter.out.api.dto.Track1PurchaseLimitAnalysisR
 import com.ticket.defender_core.adapter.out.api.dto.Track1PurchaseLimitAnalysisResponse;
 import com.ticket.defender_core.adapter.out.api.dto.Track1BulkJobDto;
 import com.ticket.defender_core.adapter.out.api.dto.MultiEventAnalysisDto;
+import com.ticket.defender_core.adapter.out.api.dto.Exp4ReviewDto;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -325,6 +326,32 @@ public class FastApiAdapter {
         String path = MULTI_EVENT_JOB_PATH + "/" + jobId + "/results/"
                 + java.net.URLEncoder.encode(candidateId, StandardCharsets.UTF_8) + "/relationships?limit=500" + cursor(cursor);
         return bulkGet(path, MultiEventAnalysisDto.RelationshipPage.class);
+    }
+    public Exp4ReviewDto.ReviewPage exp4ReviewUnits(UUID jobId,
+            Exp4ReviewDto.Binding binding, String cursor, int limit) {
+        return bulkRequest(restClient.get().uri(exp4Path(jobId, "", binding, cursor, limit)), Exp4ReviewDto.ReviewPage.class);
+    }
+    public Exp4ReviewDto.InternalMemberPage exp4Members(UUID jobId, String reviewId,
+            Exp4ReviewDto.Binding binding, String cursor, int limit) {
+        return bulkRequest(restClient.get().uri(exp4Path(jobId, "/" + reviewId + "/members", binding, cursor, limit)), Exp4ReviewDto.InternalMemberPage.class);
+    }
+    public Exp4ReviewDto.SourcePage exp4Sources(UUID jobId, String reviewId,
+            Exp4ReviewDto.Binding binding, String cursor, int limit) {
+        return bulkRequest(restClient.get().uri(exp4Path(jobId, "/" + reviewId + "/sources", binding, cursor, limit)), Exp4ReviewDto.SourcePage.class);
+    }
+    private java.net.URI exp4Path(UUID jobId, String suffix,
+            Exp4ReviewDto.Binding binding, String cursor, int limit) {
+        if (jobId == null || binding == null || binding.tenantId() == null || binding.supplierNamespace() == null
+                || binding.hmacKeyVersion() == null || binding.ledgerVersionSetDigest() == null
+                || !binding.ledgerVersionSetDigest().matches("[a-f0-9]{64}") || limit < 1 || limit > 500
+                || cursor != null && !cursor.matches("[0-9]{1,10}")
+                || !suffix.isEmpty() && !suffix.matches("/review-[a-f0-9]{64}/(members|sources)"))
+            throw new FastApiResponseContractException("Invalid exp4 read request");
+        return java.net.URI.create(requirePermittedFastApiBaseUrl() + MULTI_EVENT_JOB_PATH + "/" + jobId + "/exp4/review-units" + suffix
+                + "?tenantId=" + binding.tenantId() + "&supplierNamespace=" + java.net.URLEncoder.encode(binding.supplierNamespace(), StandardCharsets.UTF_8)
+                + "&ledgerVersionSetDigest=" + binding.ledgerVersionSetDigest()
+                + "&hmacKeyVersion=" + java.net.URLEncoder.encode(binding.hmacKeyVersion(), StandardCharsets.UTF_8)
+                + "&limit=" + limit + cursor(cursor));
     }
     private static String cursor(String cursor) { return cursor == null ? "" : "&cursor=" + java.net.URLEncoder.encode(cursor, StandardCharsets.UTF_8); }
     private <T> T bulkGet(String path, Class<T> type) { return bulkRequest(restClient.get().uri(requirePermittedFastApiBaseUrl() + path), type); }

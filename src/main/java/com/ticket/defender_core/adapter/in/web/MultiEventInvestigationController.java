@@ -1,6 +1,8 @@
 package com.ticket.defender_core.adapter.in.web;
 
 import com.ticket.defender_core.application.service.MultiEventInvestigationService;
+import com.ticket.defender_core.adapter.out.api.dto.Exp4ReviewDto;
+import com.ticket.defender_core.adapter.out.api.dto.MultiEventAnalysisDto;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -15,6 +17,22 @@ import java.util.UUID;
 @RequestMapping("/api/v1/admin/multi-event-investigations")
 public class MultiEventInvestigationController {
     private final MultiEventInvestigationService service;
+
+    @GetMapping("/events/{eventId}/{runId}/exp4/review-units")
+    public ResponseEntity<Exp4ReviewDto.Page<Exp4ReviewDto.ReviewUnit>> exp4(@PathVariable UUID eventId, @PathVariable UUID runId,
+            @RequestParam(required=false) String cursor, @RequestParam(defaultValue="100") int limit) {
+        return ResponseEntity.ok().header("Cache-Control", "no-store").body(service.exp4ReviewUnits(eventId, runId, cursor, limit));
+    }
+    @GetMapping("/events/{eventId}/{runId}/exp4/review-units/{reviewId}/members")
+    public ResponseEntity<Exp4ReviewDto.Page<Exp4ReviewDto.Member>> exp4Members(@PathVariable UUID eventId, @PathVariable UUID runId,
+            @PathVariable String reviewId, @RequestParam(required=false) String cursor, @RequestParam(defaultValue="100") int limit) {
+        return ResponseEntity.ok().header("Cache-Control", "no-store").body(service.exp4Members(eventId, runId, reviewId, cursor, limit));
+    }
+    @GetMapping("/events/{eventId}/{runId}/exp4/review-units/{reviewId}/sources")
+    public ResponseEntity<Exp4ReviewDto.Page<MultiEventAnalysisDto.CandidateSummary>> exp4Sources(@PathVariable UUID eventId, @PathVariable UUID runId,
+            @PathVariable String reviewId, @RequestParam(required=false) String cursor, @RequestParam(defaultValue="100") int limit) {
+        return ResponseEntity.ok().header("Cache-Control", "no-store").body(service.exp4Sources(eventId, runId, reviewId, cursor, limit));
+    }
 
     @PostMapping
     public ResponseEntity<MultiEventInvestigationService.Accepted> create(@RequestHeader("Idempotency-Key") String key,

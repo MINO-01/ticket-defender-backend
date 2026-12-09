@@ -4,6 +4,7 @@ import com.ticket.defender_core.security.AdminRole;
 import com.ticket.defender_core.adapter.out.api.FastApiAdapter;
 import com.ticket.defender_core.adapter.out.api.FastApiResponseContractException;
 import com.ticket.defender_core.adapter.out.api.dto.MultiEventAnalysisDto;
+import com.ticket.defender_core.adapter.out.api.dto.Exp4ReviewDto;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -301,6 +302,106 @@ public class MultiEventInvestigationService {
         authorizeRunEvents(scope,runId);
         return run;
     }
+    private record Exp4Context(UUID jobId, Exp4ReviewDto.Binding binding) { }
+    private Exp4Context exp4Context(UUID eventId, UUID runId, String cursor, int limit) {
+        if (limit < 1 || limit > 500 || cursor != null && !cursor.matches("[0-9]{1,10}")) throw invalid();
+        Run run = get(eventId, runId); // Includes current grants for every event in the run.
+        requireCompleted(run);
+        if (!EXP3_SCORE_VERSION.equals(run.scoreVersion()) || !EXP3_PROJECTION_VERSION.equals(run.projectionVersion()))
+            throw incomplete("EXP4_REQUIRES_FULL_EXP3");
+        var actor = access.event(eventId, ROLES);
+        Exp4Context context = jdbc.queryForObject("select data_job_id,tenant_id,supplier_namespace,ledger_version_set_digest,hmac_key_version from td_multi_event_investigation_runs where id=? and tenant_id=? and status='COMPLETED' and score_version='score-v3-exp3-continuity' and projection_version='projection-v3-exp3-continuity-ipwindow-2offset' and (feature_stage is null or feature_stage='E1_E2_E3')",
+                (rs,n) -> new Exp4Context(rs.getString(1) == null ? null : uuid(rs.getString(1)), new Exp4ReviewDto.Binding(uuid(rs.getString(2)), rs.getString(3), rs.getString(4), rs.getString(5))),
+                runId.toString(), actor.tenantId().toString());
+        if (context == null || context.jobId() == null) throw incomplete("EXP4_DATA_JOB_UNAVAILABLE");
+        exp4Check(Objects.equals(run.ledgerVersionSetDigest(), context.binding().ledgerVersionSetDigest()));
+        return context;
+    }
+    private static void exp4Check(boolean valid) {
+        if (!valid) throw new CaseApiException(HttpStatus.BAD_GATEWAY, "EXP4_DATA_CONTRACT_INVALID");
+    }
+    private static <T> T exp4Call(java.util.function.Supplier<T> call) {
+        try { return call.get(); }
+        catch (org.springframework.web.client.RestClientResponseException error) {
+            int status = error.getStatusCode().value();
+            if (status == 404) throw new CaseApiException(HttpStatus.NOT_FOUND, "EXP4_DATA_NOT_FOUND");
+            if (status == 409) throw incomplete("EXP4_DATA_NOT_READY");
+            if (status == 422) throw new CaseApiException(HttpStatus.UNPROCESSABLE_ENTITY, "EXP4_DATA_REJECTED");
+            throw new CaseApiException(status >= 500 ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.BAD_GATEWAY, "EXP4_DATA_UNAVAILABLE");
+        } catch (org.springframework.web.client.RestClientException error) {
+            throw new CaseApiException(HttpStatus.SERVICE_UNAVAILABLE, "EXP4_DATA_UNAVAILABLE");
+        } catch (FastApiResponseContractException | com.ticket.defender_core.adapter.out.api.FastApiAuthenticationConfigurationException error) {
+            throw new CaseApiException(HttpStatus.BAD_GATEWAY, "EXP4_DATA_CONTRACT_INVALID");
+        }
+    }
+    private static void exp4Envelope(Exp4Context ctx, UUID job, String digest, String version, String grouping,
+            String requestedCursor, String returnedCursor, String next, Integer total, List<?> records, int limit) {
+        exp4Check(ctx.jobId().equals(job) && ctx.binding().ledgerVersionSetDigest().equals(digest)
+                && Exp4ReviewDto.SCORE_VERSION.equals(version) && Exp4ReviewDto.GROUPING_VERSION.equals(grouping)
+                && Objects.equals(requestedCursor, returnedCursor) && total != null && total >= 0 && records != null);
+        long offset = requestedCursor == null ? 0 : Long.parseLong(requestedCursor);
+        exp4Check(offset <= total && records.size() == Math.min(limit, total - offset) && records.stream().allMatch(Objects::nonNull));
+        long end = offset + records.size();
+        exp4Check(next == null ? end == total : next.matches("[0-9]{1,10}") && Long.parseLong(next) == end && end < total);
+    }
+    private static boolean exp4Score(Double value) { return value != null && Double.isFinite(value) && value >= 0 && value <= 1; }
+    private static boolean exp4Candidate(String id) { return id != null && id.matches("multi-[a-f0-9]{64}"); }
+    private static void exp4ReviewId(String id) { if (id == null || !id.matches("review-[a-f0-9]{64}")) throw invalid(); }
+    public Exp4ReviewDto.Page<Exp4ReviewDto.ReviewUnit> exp4ReviewUnits(UUID eventId, UUID runId, String cursor, int limit) {
+        var ctx = exp4Context(eventId, runId, cursor, limit);
+        var page = exp4Call(() -> data.exp4ReviewUnits(ctx.jobId(), ctx.binding(), cursor, limit));
+        exp4Check(page != null);
+        exp4Envelope(ctx, page.jobId(), page.ledgerVersionSetDigest(), page.scoreVersion(), page.groupingVersion(), cursor, page.cursor(), page.nextCursor(), page.totalCount(), page.records(), limit);
+        long rank = cursor == null ? 1 : Long.parseLong(cursor) + 1;
+        Set<String> ids = new HashSet<>();
+        for (var unit : page.records()) {
+            exp4Check(unit.candidateId() != null && unit.candidateId().matches("review-[a-f0-9]{64}") && ids.add(unit.candidateId())
+                    && unit.rank() != null && unit.rank() == rank++ && exp4Score(unit.score()) && exp4Score(unit.v1Score())
+                    && Exp4ReviewDto.SCORE_VERSION.equals(unit.scoreVersion()) && Exp4ReviewDto.SCORE_MEANING.equals(unit.scoreMeaning())
+                    && Exp4ReviewDto.BAND_MEANING.equals(unit.priorityBandMeaning()) && unit.priorityBand() != null
+                    && Set.of("HIGH","MEDIUM","LOW").contains(unit.priorityBand()) && unit.sourceCandidateIds() != null
+                    && !unit.sourceCandidateIds().isEmpty() && unit.sourceCandidateIds().stream().allMatch(MultiEventInvestigationService::exp4Candidate)
+                    && new HashSet<>(unit.sourceCandidateIds()).size() == unit.sourceCandidateIds().size()
+                    && unit.sourceCandidateIds().getFirst().equals(unit.representativeCandidateId()) && unit.sourceScores() != null
+                    && unit.sourceScores().size() == unit.sourceCandidateIds().size());
+            for (int i=0;i<unit.sourceScores().size();i++) {
+                var source = unit.sourceScores().get(i);
+                exp4Check(source != null && unit.sourceCandidateIds().get(i).equals(source.candidateId()) && exp4Score(source.score()));
+            }
+            exp4Check(unit.v1Score().equals(unit.sourceScores().stream().map(Exp4ReviewDto.SourceScore::score).max(Double::compare).orElseThrow()));
+            exp4Check(Objects.equals(unit.kind(), unit.sourceCandidateIds().size() > 1 ? "COMPOSITE_REVIEW_SCOPE" : "SINGLE_CANDIDATE_REVIEW_SCOPE"));
+            var b = unit.scoreBreakdownV2();
+            exp4Check(b != null && exp4Score(b.sourceScore()) && b.sourceScore().equals(unit.v1Score()) && exp4Score(b.verifiedExcessAccountFraction()));
+            Integer[] counts = {b.memberCount(), b.accountsWithVerifiedQuantity(), b.accountsWithVerifiedExcess(), b.accountsWithRepeatedVerifiedExcess(),
+                    b.verifiedActiveAccountScopePairs(), b.verifiedExcessAccountScopePairs(), b.sourceScopeCount(), b.verifiedScopeCount()};
+            exp4Check(java.util.Arrays.stream(counts).allMatch(v -> v != null && v >= 0));
+            exp4Check(b.memberCount() >= 2 && b.sourceScopeCount() >= 1 && b.verifiedScopeCount() <= b.sourceScopeCount()
+                    && b.accountsWithVerifiedQuantity() <= b.memberCount() && b.accountsWithVerifiedExcess() <= b.accountsWithVerifiedQuantity()
+                    && b.accountsWithRepeatedVerifiedExcess() <= b.accountsWithVerifiedExcess() && b.quantityEvidenceStatus() != null
+                    && Set.of("UNAVAILABLE","PARTIAL_OBSERVED_LOWER_BOUND","COMPLETE_SOURCE_SCOPE_EVIDENCE").contains(b.quantityEvidenceStatus()));
+        }
+        return new Exp4ReviewDto.Page<>(runId, page.ledgerVersionSetDigest(), page.scoreVersion(), page.groupingVersion(), page.cursor(), page.nextCursor(), page.totalCount(), null, page.records());
+    }
+    public Exp4ReviewDto.Page<Exp4ReviewDto.Member> exp4Members(UUID eventId, UUID runId, String reviewId, String cursor, int limit) {
+        exp4ReviewId(reviewId);
+        var ctx = exp4Context(eventId, runId, cursor, limit);
+        var page = exp4Call(() -> data.exp4Members(ctx.jobId(), reviewId, ctx.binding(), cursor, limit));
+        exp4Check(page != null && reviewId.equals(page.candidateId()));
+        exp4Envelope(ctx, page.jobId(), page.ledgerVersionSetDigest(), page.scoreVersion(), page.groupingVersion(), cursor, page.cursor(), page.nextCursor(), page.totalCount(), page.records(), limit);
+        exp4Check(page.records().stream().allMatch(v -> v.matches("[a-f0-9]{64}")) && new HashSet<>(page.records()).size() == page.records().size());
+        var members = page.records().stream().map(value -> new Exp4ReviewDto.Member(CandidatePipelineSupport.sha256("MEI_MEMBER", runId.toString(), reviewId, value).substring(0,24))).toList();
+        return new Exp4ReviewDto.Page<>(runId, page.ledgerVersionSetDigest(), page.scoreVersion(), page.groupingVersion(), page.cursor(), page.nextCursor(), page.totalCount(), reviewId, members);
+    }
+    public Exp4ReviewDto.Page<MultiEventAnalysisDto.CandidateSummary> exp4Sources(UUID eventId, UUID runId, String reviewId, String cursor, int limit) {
+        exp4ReviewId(reviewId);
+        var ctx = exp4Context(eventId, runId, cursor, limit);
+        var page = exp4Call(() -> data.exp4Sources(ctx.jobId(), reviewId, ctx.binding(), cursor, limit));
+        exp4Check(page != null && reviewId.equals(page.candidateId()));
+        exp4Envelope(ctx, page.jobId(), page.ledgerVersionSetDigest(), page.scoreVersion(), page.groupingVersion(), cursor, page.cursor(), page.nextCursor(), page.totalCount(), page.records(), limit);
+        exp4Check(page.records().stream().allMatch(source -> exp4Candidate(source.candidateId()) && EXP3_SCORE_VERSION.equals(source.scoreVersion())));
+        return new Exp4ReviewDto.Page<>(runId, page.ledgerVersionSetDigest(), page.scoreVersion(), page.groupingVersion(), page.cursor(), page.nextCursor(), page.totalCount(), reviewId, page.records());
+    }
+
     public Page<Candidate> candidates(UUID eventId,UUID runId,int page,int pageSize){
         validPage(page,pageSize);requireCompleted(get(eventId,runId));
         List<Candidate> rows=jdbc.query("""
